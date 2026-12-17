@@ -1,5 +1,6 @@
 import { focusManager, QueryClient, queryOptions } from "@tanstack/react-query";
 import type { Changed, CoxswainApi } from "../../preload";
+import type { PullRequestTitle, PullRequestTitles } from "../../core/github";
 import type { SessionState } from "../../core/session-state";
 
 // Every read from the core goes through TanStack Query (ADR 0017). Core data is stale at once but only refetched
@@ -44,6 +45,7 @@ const extra: Partial<Record<Reads, Extra>> = {
   getCommentToAgent: { staleTime: Infinity },
   getAgentPaneOpen: { staleTime: Infinity },
   getClosedWorkspaceTabs: { staleTime: Infinity },
+  getQueueSnapshot: { staleTime: Infinity },
   listProjects: { staleTime: Infinity },
   listWorkspaces: { staleTime: Infinity },
   listViews: { staleTime: Infinity },
@@ -102,8 +104,7 @@ export function core<K extends Reads>(name: K, ...args: Parameters<Api[K]>) {
   });
 }
 
-// The queries each kind of change makes stale: the only place that says so (ADR 0017). For a change in a workspace,
-// those of that workspace, but for the unscoped ones (keyed by something else); for one outside, all of them.
+// Workspace events affect its own reads and batches that include it. Other events apply everywhere (ADR 0017).
 const affects: Record<Changed["what"], Reads[]> = {
   entries: ["listEntries"],
   // Entries and Reviewed follow the code they're about (ADR 0014, 0015).
@@ -143,7 +144,8 @@ const affects: Record<Changed["what"], Reads[]> = {
     "listCommits",
   ],
   projects: ["listProjects"],
-  workspaces: ["listWorkspaces", "getClosedWorkspaceTabs", "getAutoUpdate"],
+  "queue-status": ["getQueueSnapshot"],
+  workspaces: ["listWorkspaces", "getQueueSnapshot", "getClosedWorkspaceTabs", "getAutoUpdate"],
   // An agent sent its slash commands for one of its sessions.
   commands: ["agentCommands"],
   settings: [
@@ -162,18 +164,42 @@ const affects: Record<Changed["what"], Reads[]> = {
     "getAgentPaneOpen",
   ],
 };
-const unscoped = new Set<Reads>(["listPullRequestTitles"]);
 
 // Refetches what's on screen and marks the rest stale. Resolves once what's on screen is in.
 // Live agent state arrives separately, including for sessions whose panes are absent.
 export const changed = (change: Changed) =>
   queryClient.invalidateQueries({
-    predicate: ({ queryKey: [name, id] }) =>
-      affects[change.what].includes(name as Reads) &&
-      (!("workspaceId" in change) || unscoped.has(name as Reads) || id === change.workspaceId),
+    predicate: ({ queryKey: [name, id], meta }) => {
+      const inScope =
+        !("workspaceId" in change) ||
+        id === change.workspaceId ||
+        (meta?.workspaceIds instanceof Set && meta.workspaceIds.has(change.workspaceId));
+      return inScope && affects[change.what].includes(name as Reads);
+    },
   });
 
 window.coxswain.onChanged(changed);
+
+// A confirmed approval changes neither CI nor the timestamp that keys the mergeability recheck.
+export function showApproval(pr: Pick<PullRequestTitle, "id" | "head" | "viewer">) {
+  const batches = queryClient.getQueriesData<PullRequestTitles>({
+    queryKey: ["listPullRequestTitles"],
+    type: "active",
+  });
+  for (const [key, data] of batches) {
+    if (data?.status !== "ok") continue;
+    const target = data.pulls.find(
+      (p) => p.id === pr.id && p.head === pr.head && p.viewer === pr.viewer,
+    );
+    if (!target || target.viewerApproved) continue;
+    const pulls = data.pulls.map((p) => (p === target ? { ...p, viewerApproved: true } : p));
+    queryClient.setQueryData(
+      key,
+      { ...data, pulls },
+      { updatedAt: queryClient.getQueryState(key)?.dataUpdatedAt },
+    );
+  }
+}
 
 // Marks a file diff reviewed or not at once, and puts it back if the core fails to store it.
 // Without head: the live diff; with it, a pinned range (ADR 0014).

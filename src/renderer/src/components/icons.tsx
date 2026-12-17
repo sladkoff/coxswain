@@ -265,6 +265,23 @@ export function SquarePenIcon() {
   );
 }
 
+export function FilterIcon() {
+  return (
+    <Icon>
+      <path d="M3 4h18l-7 9v6l-4 2v-8z" />
+    </Icon>
+  );
+}
+
+export function SortIcon({ descending }: { descending: boolean }) {
+  return (
+    <Icon>
+      <path d="M11 5h10M11 12h7M11 19h4" />
+      <path d={descending ? "M5 5v14m-3-3 3 3 3-3" : "M5 19V5M2 8l3-3 3 3"} />
+    </Icon>
+  );
+}
+
 export function ArrowUpIcon() {
   return (
     <Icon>

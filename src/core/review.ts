@@ -2,7 +2,6 @@ import {
   type ChatEntry,
   formatCheck,
   formatComment,
-  formatReview,
   listAgentSessions,
   type Permission,
   runTurn,
@@ -12,24 +11,8 @@ import {
 } from "./agents";
 import type { Db } from "./db";
 import { emit } from "./events.ts";
-import {
-  addEntry,
-  columns,
-  fresh,
-  liveEntries,
-  type NewEntry,
-  type ReviewEntry,
-  type Row,
-} from "./entries.ts";
-import {
-  anchored,
-  describe,
-  fence,
-  isComment,
-  reviewRoots,
-  unseen,
-  who,
-} from "./thread-context.ts";
+import { addEntry, columns, fresh, type NewEntry, type ReviewEntry, type Row } from "./entries.ts";
+import { anchored, fence, isComment, unseen } from "./thread-context.ts";
 import { type Check, githubGraphql, readJobLog } from "./github";
 import {
   dropThread,
@@ -118,7 +101,7 @@ const edit = async (db: Db, id: number, body: string) =>
 
 // Resolves a thread (its first entry), or reopens it.
 // With Post to GitHub on (getPostComments), a thread on GitHub is resolved or reopened there at once, first: a failure
-// there leaves it as it was here. Otherwise that waits for Submit Review.
+// there leaves it as it was here. Otherwise the change stays local.
 export async function resolveThread(db: Db, id: number, resolved: boolean) {
   const root = await db
     .selectFrom("entries")
@@ -338,60 +321,6 @@ export async function stopQuestion(db: Db, threadId: number) {
   if (agentSessionId) await stopComment(db, agentSessionId, threadId);
 }
 
-// Every open comment thread of the workspace, as one message for the agent pane's session: where each points, the code,
-// and its comments in order, then what to do with them. Agent threads aren't part of the review, nor is a resolved
-// thread. An outdated one goes with what its lines read now. threadIds: from Submit Review, only the threads picked
-// there.
-function reviewPrompt(
-  entries: ReviewEntry[],
-  threadIds?: number[],
-): { threads: number; prompt: string } {
-  const picked = threadIds && new Set(threadIds);
-  const roots = reviewRoots(entries).filter((e) => !picked || picked.has(e.id));
-  const parts = roots.map((root, i) => {
-    const thread = [root, ...entries.filter((e) => e.parentId === root.id)];
-    const lines = thread.map((e) => `${who(e)}: ${e.body}`);
-    const changed = root.state === "outdated" ? `\n${since(root)}` : "";
-    return `${i + 1}. On ${describe(root)}${changed}\n${lines.join("\n")}`;
-  });
-  const prompt = `Here's my review of this worktree's changes so far: every thread, with where it points and the code as it was
-then, in order. "Me" is me, "@name" a reviewer on GitHub. Work through them: analyze the changes the comments ask for,
-answer what's still open, and prepare implementation instructions. Summarize your conclusions for each thread.\n\n${parts.join("\n\n")}`;
-  return { threads: roots.length, prompt };
-}
-
-// An outdated thread's lines have changed since, maybe for it: what they read now, for the agent to check first.
-const since = (e: ReviewEntry) =>
-  e.section != null
-    ? "This section of the view has been rewritten since. Check whether the comment still applies before acting on it."
-    : e.now == null
-      ? "These lines have changed since. Check whether the comment still applies before acting on it."
-      : `These lines have changed since${e.now ? `; they now read:\n${fence(e.now)}` : " and are gone."} Check whether the comment still applies before acting on it.`;
-
-// The review message sendReview sends, to paste elsewhere. Null with no threads.
-export async function reviewPromptText(
-  db: Db,
-  workspaceId: number,
-  threadIds?: number[],
-): Promise<string | null> {
-  const { threads, prompt } = reviewPrompt(await liveEntries(db, workspaceId), threadIds);
-  return threads ? prompt : null;
-}
-
-// Sends every thread to the workspace's current agent session at once (see reviewPrompt), streaming the reply.
-// handlers: made for the session it goes to, so the reply can stream to the agent pane showing it.
-export async function sendReview(
-  db: Db,
-  workspaceId: number,
-  handlers: (agentSessionId: string) => Parameters<typeof runTurn>[3],
-  threadIds?: number[],
-): Promise<TurnResult> {
-  const { threads, prompt } = reviewPrompt(await liveEntries(db, workspaceId), threadIds);
-  if (!threads) return { status: "error", message: "No threads to send" };
-  const agentSessionId = await currentSession(db, workspaceId);
-  return runTurn(db, agentSessionId, formatReview(threads, prompt), handlers(agentSessionId));
-}
-
 // Where a new comment goes, the composer's Comment/Agent toggle: to the agent (a question) or not (a note). Global.
 export async function getCommentToAgent(db: Db): Promise<boolean> {
   const row = await db
@@ -412,7 +341,7 @@ export async function setCommentToAgent(db: Db, toAgent: boolean) {
   emit({ what: "settings" });
 }
 
-// Whether a new comment is posted to GitHub at once, rather than collected for Submit Review: the composer's Post to
+// Whether a new comment is posted to GitHub at once, rather than kept local: the composer's Post to
 // GitHub checkbox. Global.
 export async function getPostComments(db: Db): Promise<boolean> {
   const row = await db
@@ -434,7 +363,7 @@ export async function setPostComments(db: Db, post: boolean) {
 }
 
 // A failed check, to the workspace's current agent session: its name and what it says, and for a GitHub Actions job
-// the end of its log, to diagnose it and propose a fix. handlers: made for the session it goes to, as sendReview's.
+// the end of its log, to diagnose it and propose a fix. handlers: made for the session it goes to.
 export async function sendCheck(
   db: Db,
   workspaceId: number,

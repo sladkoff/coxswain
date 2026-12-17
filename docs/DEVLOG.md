@@ -3,6 +3,25 @@
 Where the build stands and what we owe. Newest entry first. Terms are defined in
 [the glossary](context/coxswain.md); decisions are in [the ADRs](adr/).
 
+## 2026-12-16 — PR queue
+
+- Opening a PR by click or Enter keeps the queue search active so you can pick another match.
+- Open PRs keep their green approval checkmark even when checks are pending, failing or the branch conflicts. The status text and queue filter still reflect blockers.
+- The queue restores its last definite rows from SQLite across restarts, with no schema migration. It rechecks open PRs with unknown mergeability once after three seconds. A new commit invalidates the previous merge result. Only live results can approve or auto-close.
+- Approve sits at the far right and confirms in place. It uses queued PR metadata before the conversation loads and stays disabled until the opened commit matches. Approval checks the PR and reviewed commit and leaves pending GitHub reviews alone. Comments post inline, including retries for local comments. Removed the bulk review dialog, Request Changes, batch prompts and the PR overview’s comment box. Existing review cards remain readable in Chat.
+- Approval no longer waits for the follow-up git and GitHub check. Only the affected repository’s queue batch refreshes. Missing PRs and unknown merge states no longer briefly reveal blocked workspaces. The Electron check covers an incomplete refresh and a subsequent resolved conflict.
+- The queue header has adjacent Filter and Sort icons. Sort groups the field and direction in one native menu. The saved filter hides or isolates open PRs with blockers beyond review. GitHub’s aggregate status cannot always distinguish optional checks from required ones: a blocked PR awaiting review with failed or pending checks counts as blocked, but an unstable check alone does not.
+- The PR queue and Guide now share row highlights and typography. Queue icons align with section numbers, and the request date sits alongside the status to leave room for the repository and author.
+- The toolbar shows the repository alongside the workspace title. Settings → Repositories handles adding and switching projects. New workspace lets you change repositories without losing your search or carrying over the previous base branch.
+- Workspace switches wait for the first visible code cards at the restored position, including on cached returns. The Electron check holds the first file read to catch placeholder flashes. Concurrent requests for the same pinned diff share one git read. Guide skips the local overlay diff, and only scopes and commit history that need uncommitted changes request them.
+- Workspace switches highlight the destination immediately and show loading in place of the previous canvas. Guide and worktree reads overlap, and initial card reads no longer wait for review metadata. The Electron check holds a Guide response to verify first-frame selection and rapid switching.
+- Closing deletes the dedicated worktree and workspace history, including Guides, comments, Reviewed marks and sessions. Git refuses dirty or locked worktrees. The Settings dropdown’s _Auto-close Workspaces for Merged PRs_ asks before enabling cleanup for existing and future merges. The old hide preference does not authorize deletion. Tabs hidden in earlier versions stay hidden until explicitly opened.
+- Closing a workspace keeps the queue at its reading position and goes directly to the neighbor without showing a fallback canvas. The Electron scroll check covers both active and inactive closes in a long queue. Queue search replaces the footer button; ⌘K retains branch creation.
+- Departing rows drop their highlight immediately and stay collapsed until removal. Text fades as the space opens or closes without sliding sideways.
+- The resizable queue shows only open workspaces across connected projects. A nonblank search also fetches matching open PRs from each GitHub repository, with paginated results and direct opening. Rows animate on entry and exit unless reduced motion is enabled.
+- Replaced the workspace strips with a collapsible, searchable PR queue. Keyboard shortcuts follow the filtered order. Written merge and review states distinguish approval from merge readiness.
+- Saved display choices reuse UI preferences. The batched GitHub query reads the latest direct request to the viewer among each PR's last 100 review-request events. Older requests sort as undated until we paginate that history.
+
 ## 2026-11-27 — Mermaid diagrams in Guide prose
 
 - `publish_guide` accepts ` ```mermaid ` blocks in a section's body again, so a Guide can open with a diff-free overview section that has a diagram. Other code fences are still rejected and belong in the file cards.

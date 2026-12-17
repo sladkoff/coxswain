@@ -13,7 +13,18 @@ export type ViewSettings = {
   layout: "tree" | "list";
 };
 
+export const queueSorts = ["Review requested", "PR number", "Title", "Author"] as const;
+export type QueueSort = (typeof queueSorts)[number];
+export const queueFilters = ["All workspaces", "Hide blocked PRs", "Blocked PRs only"] as const;
+export type QueueFilter = (typeof queueFilters)[number];
+
 export const defaultUiPreferences = {
+  queueOpen: true,
+  queueWidth: 288,
+  queueSort: "Review requested" as QueueSort,
+  queueDescending: false,
+  queueFilter: "All workspaces" as QueueFilter,
+  autoCloseMerged: false,
   leftWidth: 336,
   agentsWidth: 416,
   paneOpen: true,

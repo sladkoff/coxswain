@@ -6,7 +6,7 @@ import {
 import { getAutoReviewWorkspaces, setAutoReviewWorkspaces } from "../core/review-discovery";
 import type { FileReadPriority, FileReadTarget } from "../shared/file-reads";
 import { getUiPreferences, setUiPreferences } from "../core/ui-preferences";
-import type { UiPreferences } from "../shared/ui-preferences";
+import { queueSorts, type QueueSort, type UiPreferences } from "../shared/ui-preferences";
 import {
   getDefaultPrompts,
   setDefaultPrompt,
@@ -15,7 +15,6 @@ import {
 import {
   app,
   BrowserWindow,
-  clipboard,
   dialog,
   ipcMain,
   Menu,
@@ -89,6 +88,7 @@ import {
 import {
   addLocalRepository,
   cloneProject,
+  closeWorkspace,
   createRepository,
   listBranches,
   listChangedFiles,
@@ -113,21 +113,15 @@ import {
   windowFocused,
 } from "../core/watch";
 import { listViews, onViewChange, setDiagramCheck, type AttachedPrompt } from "../core/views";
-import {
-  type Check,
-  getCurrentUser,
-  listPullRequestTitles,
-  listPullRequests,
-  listRepos,
-} from "../core/github";
-import { addCommentAt, draftReview, summarizeThread } from "../core/review-draft";
+import { type Check, getCurrentUser, listPullRequests, listRepos } from "../core/github";
+import { getQueueSnapshot, readQueueStatus } from "../core/queue-status";
+import { addCommentAt, summarizeThread } from "../core/review-draft";
 import {
   changePullRequest,
   postComment,
-  postReview,
+  approvePullRequest,
   type PullRequestChange,
   type PullRequestRef,
-  type ReviewPost,
 } from "../core/pull-requests";
 import { addGitHubProject, listProjects, openProject } from "../core/projects";
 import {
@@ -144,9 +138,7 @@ import {
   setPostComments,
   listEntries,
   type NewEntry,
-  reviewPromptText,
   sendCheck,
-  sendReview,
   stopQuestion,
 } from "../core/review";
 import { listReviewed, setReviewed, listChangedSinceReview } from "../core/reviewed";
@@ -177,11 +169,9 @@ import {
   listWorkspaces,
   getAutoUpdate,
   getClosedWorkspaceTabs,
-  setWorkspaceTabOpen,
   openBranchWorkspace,
   openPullRequestWorkspace,
   openWorkspace,
-  removeWorkspace,
 } from "../core/workspaces";
 
 // A run with a database of its own, e.g. a dev build checked against a scratch database: macOS ignores $HOME for
@@ -355,7 +345,7 @@ const menu = Menu.buildFromTemplate([
       },
       { type: "separator" },
       {
-        label: "Close Workspace Tab",
+        label: "Close Workspace",
         accelerator: "CmdOrCtrl+W",
         click: () => runAction("close-workspace-tab"),
       },
@@ -518,8 +508,11 @@ app.whenReady().then(async () => {
   ipcMain.handle("github:list-pulls", (_, owner: string, name: string) =>
     listPullRequests(owner, name),
   );
-  ipcMain.handle("github:pull-titles", (_, owner: string, name: string, numbers: number[]) =>
-    listPullRequestTitles(owner, name, numbers),
+  ipcMain.handle("github:queue-snapshot", () => getQueueSnapshot(db));
+  ipcMain.handle(
+    "github:pull-titles",
+    (_, owner: string, name: string, numbers: number[], recheckOf?: number) =>
+      readQueueStatus(db, owner, name, numbers, recheckOf),
   );
   ipcMain.handle("workspaces:set-auto-update", (_, id: number, enabled: boolean) =>
     changeAutoUpdate(db, id, enabled),
@@ -527,9 +520,6 @@ app.whenReady().then(async () => {
   ipcMain.handle("workspaces:update-remote", (_, id: number) => updateFromRemote(db, id));
   ipcMain.handle("workspaces:auto-update", (_, id: number) => getAutoUpdate(db, id));
   ipcMain.handle("workspaces:closed-tabs", () => getClosedWorkspaceTabs(db));
-  ipcMain.handle("workspaces:tab-open", (_, workspaceId: number, open: boolean) =>
-    setWorkspaceTabOpen(db, workspaceId, open),
-  );
   ipcMain.handle("workspaces:list", (_, projectId: number) => listWorkspaces(db, projectId));
   ipcMain.handle("workspaces:open", (_, workspaceId: number) => openWorkspace(db, workspaceId));
   ipcMain.handle("workspaces:open-pr", (_, projectId: number, prNumber: number, headRef: string) =>
@@ -542,7 +532,7 @@ app.whenReady().then(async () => {
   );
   ipcMain.handle("workspaces:remove", async (_, workspaceId: number) => {
     await closeWorkspaceSessions(db, workspaceId);
-    await removeWorkspace(db, workspaceId);
+    await closeWorkspace(db, workspaceId);
   });
   ipcMain.handle("git:clone", (_, projectId: number) => cloneProject(db, projectId));
   // ADR 0030: what the last check of GitHub found, or the first one's; the core checks again on its own.
@@ -698,40 +688,17 @@ app.whenReady().then(async () => {
     resolveThread(db, id, resolved),
   );
   ipcMain.handle("review:edit", (_, id: number, body: string) => editEntry(db, id, body));
-  // Every thread to the agent pane's session at once; the reply streams as agents:entry, like a message sent there.
-  ipcMain.handle("review:draft", (_, workspaceId: number) => draftReview(db, workspaceId));
   ipcMain.handle("review:summarize", (_, threadId: number) => summarizeThread(db, threadId));
   ipcMain.handle("review:add-comment-at", (_, threadId: number, body: string) =>
     addCommentAt(db, threadId, body),
   );
-  ipcMain.handle("review:send-all", async (e, workspaceId: number, threadIds?: number[]) => {
-    const send = (channel: string, ...args: unknown[]) =>
-      !e.sender.isDestroyed() && e.sender.send(channel, ...args);
-    const result = await sendReview(
-      db,
-      workspaceId,
-      (agentSessionId) => {
-        emit({ workspaceId, what: "transcript" }); // the session may be new
-        return {
-          onEntry: (entry) => send("agents:entry", agentSessionId, entry),
-          onPermission: (p) =>
-            permission(e.sender, () => send("agents:permission", agentSessionId, p)),
-        };
-      },
-      threadIds,
-    );
-    emit({ workspaceId, what: "worktree" });
-    emit({ workspaceId, what: "transcript" });
-    return result;
-  });
   // ADR 0037: the workspace's PR for its panel, as the last check found it; checking mirrors its review threads.
   ipcMain.handle("github:pull-request", (_, workspaceId: number) =>
     checkedPullRequest(db, workspaceId),
   );
-  ipcMain.handle("github:post-review", async (e, workspaceId: number, post: ReviewPost) => {
-    const result = await postReview(db, workspaceId, post);
-    emit({ workspaceId, what: "entries" }); // what got posted, also halfway
-    await checkGitHub(db, workspaceId).catch(() => {});
+  ipcMain.handle("github:approve", async (_, workspaceId: number, id: string, head: string) => {
+    const result = await approvePullRequest(db, workspaceId, id, head);
+    if (result.status === "ok") void checkGitHub(db, workspaceId, { fresh: true }).catch(() => {});
     return result;
   });
   ipcMain.handle("github:post-comment", async (e, workspaceId: number, threadId: number) => {
@@ -763,11 +730,6 @@ app.whenReady().then(async () => {
     emit({ workspaceId, what: "worktree" });
     emit({ workspaceId, what: "transcript" });
     return result;
-  });
-  ipcMain.handle("review:copy-prompt", async (_, workspaceId: number, threadIds?: number[]) => {
-    const prompt = await reviewPromptText(db, workspaceId, threadIds);
-    if (prompt) clipboard.writeText(prompt);
-    return !!prompt;
   });
   ipcMain.handle("review:stop", (_, threadId: number) => stopQuestion(db, threadId));
   ipcMain.handle("reviewed:changed", (_, workspaceId: number, base: string, head?: string) =>
@@ -883,6 +845,7 @@ app.whenReady().then(async () => {
       updatingRemote = false,
     ) => {
       const autoReview = await getAutoReviewWorkspaces(db);
+      const { autoCloseMerged } = await getUiPreferences(db);
       const autoUpdate = workspaceId === null ? false : await getAutoUpdate(db, workspaceId);
       return new Promise<SettingsMenuResult>((resolve) => {
         const result = menuResult<SettingsMenuResult>(resolve, { kind: "dismissed" });
@@ -938,6 +901,30 @@ app.whenReady().then(async () => {
             checked: autoReview,
             click: async () => {
               await setAutoReviewWorkspaces(db, !autoReview);
+              result.pick({ kind: "dismissed" });
+            },
+          },
+          {
+            label: "Auto-close Workspaces for Merged PRs",
+            type: "checkbox",
+            checked: autoCloseMerged,
+            click: async () => {
+              if (!autoCloseMerged) {
+                const { response } = await dialog.showMessageBox(
+                  BrowserWindow.fromWebContents(e.sender)!,
+                  {
+                    type: "warning",
+                    message: "Automatically close workspaces for merged PRs?",
+                    detail:
+                      "This permanently deletes worktrees and local history for existing and future merged PRs in the queue across all projects. Worktrees with local changes stay open. Git branches and GitHub comments are unaffected.",
+                    buttons: ["Enable Auto-close", "Cancel"],
+                    defaultId: 1,
+                    cancelId: 1,
+                  },
+                );
+                if (response !== 0) return result.pick({ kind: "dismissed" });
+              }
+              await setUiPreferences(db, { autoCloseMerged: !autoCloseMerged });
               result.pick({ kind: "dismissed" });
             },
           },
@@ -1073,24 +1060,6 @@ app.whenReady().then(async () => {
         ]).popup({ window: BrowserWindow.fromWebContents(e.sender) ?? undefined });
       }),
   );
-  // L1's project icon: switch to a project (the first, most recently opened, is current) or add one. Resolves only
-  // on a click, like the menus above, with the project's id; null means Add Project.
-  ipcMain.handle(
-    "menus:projects",
-    (e, projects: { id: number; label: string }[]) =>
-      new Promise<number | null>((resolve) =>
-        Menu.buildFromTemplate([
-          ...projects.map((p, i) => ({
-            label: p.label,
-            type: "radio" as const,
-            checked: i === 0,
-            click: () => resolve(p.id),
-          })),
-          { type: "separator" },
-          { label: "Add Project…", click: () => resolve(null) },
-        ]).popup({ window: BrowserWindow.fromWebContents(e.sender) ?? undefined }),
-      ),
-  );
   // A pick from a list, e.g. the agent pane's session, agent, model and effort: one radio item per label, the checked one
   // at `checked`. Resolves with the picked index, only on a click, like the menus above.
   ipcMain.handle(
@@ -1145,13 +1114,30 @@ app.whenReady().then(async () => {
         ]).popup({ window: BrowserWindow.fromWebContents(e.sender) ?? undefined }),
       ),
   );
+  ipcMain.handle(
+    "menus:queue-sort",
+    (e, sort: QueueSort, descending: boolean) =>
+      new Promise<QueueSort | boolean>((resolve) =>
+        Menu.buildFromTemplate([
+          ...queueSorts.map((label) => ({
+            label,
+            type: "radio" as const,
+            checked: sort === label,
+            click: () => resolve(label),
+          })),
+          { type: "separator" },
+          { label: "Ascending", type: "radio", checked: !descending, click: () => resolve(false) },
+          { label: "Descending", type: "radio", checked: descending, click: () => resolve(true) },
+        ]).popup({ window: BrowserWindow.fromWebContents(e.sender) ?? undefined }),
+      ),
+  );
   // A workspace's context menu in L1. Resolves only on a click, like the menus above.
   ipcMain.handle(
     "menus:workspace",
     (e) =>
       new Promise<"remove">((resolve) =>
         Menu.buildFromTemplate([
-          { label: "Remove Workspace…", click: () => resolve("remove") },
+          { label: "Close Workspace…", click: () => resolve("remove") },
         ]).popup({ window: BrowserWindow.fromWebContents(e.sender) ?? undefined }),
       ),
   );

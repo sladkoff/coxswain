@@ -91,8 +91,9 @@ test("a snapshot is HEAD when clean, else a stable commit with the uncommitted f
   assert.equal(git("rev-parse", `refs/coxswain/snapshots/${sha}`), sha);
 });
 
-test("closed workspace tabs survive restart without deleting workspaces, and reopen independently", async () => {
-  const { getClosedWorkspaceTabs, setWorkspaceTabOpen } = await import("./workspaces.ts");
+test("legacy hidden tabs reopen independently and deleted workspace IDs stay retired", async () => {
+  const { getClosedWorkspaceTabs, openWorkspace, removeWorkspace } =
+    await import("./workspaces.ts");
   const path = join(temp(), "tabs.db");
   let db = openDatabase(path);
   await db
@@ -112,16 +113,21 @@ test("closed workspace tabs survive restart without deleting workspaces, and reo
       })
       .execute();
   assert.deepEqual(await getClosedWorkspaceTabs(db), []);
-  await Promise.all([setWorkspaceTabOpen(db, 1, false), setWorkspaceTabOpen(db, 2, false)]);
+  await db
+    .insertInto("settings")
+    .values([1, 2].map((id) => ({ key: `workspace-tab.closed.${id}`, value: "closed" })))
+    .execute();
   await db.destroy();
   db = openDatabase(path);
   try {
     assert.deepEqual((await getClosedWorkspaceTabs(db)).sort(), [1, 2]);
     assert.equal((await listWorkspaces(db, 1)).length, 2);
-    await setWorkspaceTabOpen(db, 1, true);
+    await openWorkspace(db, 1);
     assert.deepEqual(await getClosedWorkspaceTabs(db), [2]);
-    await setWorkspaceTabOpen(db, 2, false);
-    assert.deepEqual(await getClosedWorkspaceTabs(db), [2]);
+    await removeWorkspace(db, 2);
+    await removeWorkspace(db, 1);
+    assert.deepEqual(await getClosedWorkspaceTabs(db), []);
+    assert.ok((await openPullRequestWorkspace(db, 1, 2, "test")).id > 2);
   } finally {
     await db.destroy();
   }

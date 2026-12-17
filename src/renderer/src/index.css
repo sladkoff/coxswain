@@ -130,9 +130,6 @@ body {
 :root[data-appearance="soft-dark"] .workspace-bar:not(.workspace-bar-native) {
   background: #28292ce6;
 }
-:root[data-appearance="soft-dark"] .workspace-tabs {
-  background: #28292c;
-}
 /* Keep the section's scroll affordance quiet, including while macOS expands it on hover. */
 .guide-section-content::-webkit-scrollbar {
   width: 10px;
@@ -158,7 +155,43 @@ body {
   border-color: #36373b;
 }
 
-/* A Safari-style compact strip: tabs share the space equally. */
+/* Overlay the navigator when docking the queue would clip the canvas or chat. */
+.pr-queue {
+  width: min(var(--queue-width), calc(100% - var(--remaining-width)));
+  interpolate-size: allow-keywords;
+}
+.pr-queue [role="tablist"] {
+  overflow-anchor: none;
+}
+@media (width < 840px) {
+  .pr-queue {
+    width: min(var(--queue-width), 75vw);
+    position: absolute;
+    inset: 0 auto 0 0;
+    z-index: 40;
+  }
+  .pr-queue + [role="separator"] {
+    position: absolute;
+    inset: 0 auto 0 min(var(--queue-width), 75vw);
+    z-index: 41;
+  }
+}
+@media (width < 1080px) {
+  .workspace-shell[data-chat="true"] .pr-queue {
+    width: min(var(--queue-width), 75vw);
+    position: absolute;
+    inset: 0 auto 0 0;
+    z-index: 40;
+  }
+  .workspace-shell[data-chat="true"] .pr-queue + [role="separator"] {
+    position: absolute;
+    inset: 0 auto 0 min(var(--queue-width), 75vw);
+    z-index: 41;
+  }
+}
+.queue-row.ui-button:hover {
+  background: transparent;
+}
 .workspace-sidebar {
   background: light-dark(#f5f5f5, #1e1e1e);
   border-color: var(--review-file-border);
@@ -204,90 +237,6 @@ body {
   width: 28px;
   height: 28px;
   border-radius: 999px;
-}
-.workspace-project.ui-button {
-  border-radius: 999px;
-  border: var(--review-border-width) solid var(--review-file-border);
-}
-.workspace-tabs {
-  height: 32px;
-  padding: 2px;
-  border-radius: 999px;
-  background: light-dark(#e8e8e8, #262626);
-  scrollbar-width: none;
-  overscroll-behavior-x: contain;
-}
-.workspace-tabs::-webkit-scrollbar {
-  display: none;
-}
-.workspace-tab-wrap {
-  flex: 1 0 0;
-  min-width: 96px;
-}
-.workspace-tab-wrap .workspace-tab.ui-button {
-  min-width: 0;
-  width: 100%;
-}
-.workspace-tab-close.ui-button {
-  position: absolute;
-  top: 4px;
-  left: 6px;
-  width: 20px;
-  height: 20px;
-  min-width: 20px;
-  min-height: 20px;
-  border-radius: 999px;
-  opacity: 0;
-  pointer-events: none;
-}
-.workspace-tab-wrap:hover .workspace-tab-close,
-.workspace-tab-wrap:focus-within .workspace-tab-close {
-  opacity: 1;
-  pointer-events: auto;
-}
-.workspace-tab-wrap:hover .workspace-tab-icon,
-.workspace-tab-wrap:focus-within .workspace-tab-icon {
-  opacity: 0;
-}
-.workspace-tab-wrap:last-child .workspace-tab::after,
-.workspace-tab-wrap:has(+ .workspace-tab-wrap [aria-selected="true"]) .workspace-tab::after {
-  display: none;
-}
-.workspace-tab.ui-button {
-  height: 28px;
-  min-width: 96px;
-  flex: 1 0 0;
-  border-radius: 999px;
-  background: transparent;
-}
-.workspace-tab::after {
-  content: "";
-  position: absolute;
-  right: 0;
-  top: 7px;
-  bottom: 7px;
-  width: var(--review-border-width);
-  background: light-dark(#bfbfbf, #525252);
-}
-.workspace-tab:last-child::after,
-.workspace-tab[aria-selected="true"]::after,
-.workspace-tab:has(+ [aria-selected="true"])::after {
-  display: none;
-}
-.workspace-tab.ui-button:hover {
-  background: light-dark(#ffffff66, #ffffff0d);
-}
-.workspace-tab.ui-button[aria-selected="true"] {
-  background: light-dark(#ffffff, #454545);
-  color: light-dark(#262626, #f5f5f5);
-  box-shadow:
-    0 1px 3px #00000012,
-    inset 0 0 0 0.5px light-dark(#0000000a, #ffffff12);
-  font-weight: 500;
-}
-.workspace-tab:focus-visible {
-  outline: 2px solid light-dark(#737373, #a3a3a3);
-  outline-offset: -2px;
 }
 
 /* Review controls float over the scrolling page. Native islands supply Liquid Glass on supported macOS;
@@ -763,16 +712,14 @@ body {
   width: 14px;
   height: 14px;
 }
-.ui-dialog.ui-review-dialog {
-  max-width: 760px;
+
+.workspace-bar .approve-pr {
+  background: #1a7f37;
+  border-radius: 999px;
+  color: white;
 }
-.ui-dialog-thread,
-.ui-dialog-empty {
-  border-color: var(--review-file-border);
-  background: var(--review-canvas-bg);
-}
-.ui-review-summary {
-  padding: 0 24px 24px;
+.workspace-bar .approve-pr:hover:enabled {
+  background: #116329;
 }
 
 /* Settings uses surface contrast to group controls; only editable fields need an edge. */

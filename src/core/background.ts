@@ -51,6 +51,7 @@ export function startBackground(db: Db) {
             "reviewed",
             "projects",
             "workspaces",
+            "queue-status",
             "commands",
             "guide-state",
           ),

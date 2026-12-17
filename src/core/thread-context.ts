@@ -51,13 +51,6 @@ export const byAgent = (e: Pick<ReviewEntry, "kind">) =>
 export const isComment = (root: Pick<ReviewEntry, "kind">) =>
   root.kind === "note" || root.kind === "comment";
 
-// The threads a review takes, by their first entries: the open comment threads. Agent threads aren't part of it.
-export const reviewRoots = <
-  E extends Pick<ReviewEntry, "kind" | "parentId" | "resolvedAt" | "path" | "section">,
->(
-  entries: E[],
-) => entries.filter((e) => anchored(e) && !e.parentId && !e.resolvedAt && isComment(e));
-
 // Who wrote an entry, as a prompt names them: "Me" (the user), "You" (the agent), or a reviewer on GitHub by login
 // (ADR 0037).
 export const who = (e: Pick<ReviewEntry, "kind" | "author">) =>

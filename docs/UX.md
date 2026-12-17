@@ -12,7 +12,7 @@ Diff change markers are 1 px wide. Collapsed unmodified-line separators have no 
 
 Settings → Accounts and the main bar’s Settings dropdown share a saved “Auto-create Workspaces for Review Requests” checkbox, placed beside Auto-update from Remote in the dropdown (on by default). Disabling stops discovery and keeps existing workspaces.
 
-Direct review requests in added GitHub projects create workspace tabs automatically at startup and every minute. Team requests are excluded. Closed tabs stay closed; removed PR workspaces are dismissed from discovery until manually reopened. Automatically created tabs never become the fallback selection until explicitly opened. Guides follow updates in background workspaces too, using the saved Guide preferences. Discovery preserves the current workspace; worktrees are prepared when opened.
+Direct review requests in added GitHub projects create workspaces automatically at startup and every minute. Team requests are excluded. Closed workspaces stay closed; removed PR workspaces are dismissed from discovery until manually reopened. Automatically created workspaces never become the fallback selection until explicitly opened. Guides follow updates in background workspaces too, using the saved Guide preferences. Discovery preserves the current workspace; worktrees are prepared when opened.
 
 ## Layout
 
@@ -23,26 +23,25 @@ tile size of Mail and Finder. The paddle arrangement is centered vertically on t
 The saved Icon Composer design supplies the geometry and glass materials for the static Electron exports
 (ADR 0004); the window layout below is unchanged.
 
-Canvas-first. The project picker and workspace tabs (L1) run across the top, with New workspace, the agent pane
+Canvas-first. The PR queue (L1) sits left of the Navigator. The top bar keeps the repository and workspace title, the agent pane
 toggle and Settings always in reach. Opening a workspace gives the diff or newest guide the primary area (L3).
 The Navigator (L2) opens on the left at 336 points wide; chat (L4) is optional on the right and collapsed by default.
-The main bar has a dedicated PR overview button. Submit Review floats at the main panel’s bottom-right, clear of both sidebars. One Settings dropdown holds display options and Settings. There is no inner canvas toolbar or bottom bar. Guide is the first/default Navigator tab, with threads nested below their sections in one scrolling list. The right sidebar holds Chat without a standalone header;
-Submit Review floats at bottom-right.
+The main bar has a dedicated PR overview button. Approve sits at the far right. One Settings dropdown holds display options and Settings. There is no inner canvas toolbar or bottom bar. Guide is the first/default Navigator tab, with threads nested below their sections in one scrolling list. The right sidebar holds Chat without a standalone header.
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│ ●●● ▣ Project ▾  ( Workspace A │ Workspace B ) (+) (GitHub Preview Review ⚙ ▣) │
-├────────────────┬───────────────────────────────────┬────────────────────────┤
-│ Navigator (⌘B) │ Canvas                            │ Chat                   │
-│Guide|Changes   │ Guide: text beside/above cards   │                        │
-│ Files     ⋯    │                                   │                        │
-│ Guide progress │ Files: file tabs                  │ Agent conversation     │
-│                │        edge-to-edge whole file    │                        │
-│ Threads ✓ done │                                   │                        │
-│ File + threads │ PR: description / checks / people │                        │
-│                │                                   │                        │
-│ History:Changes│                                   │                        │
-└────────────────┴───────────────────────────────────┴────────────────────────┘
+│ ●●● Queue ▣         Repository · Workspace  (PR GitHub Preview ⚙ ▣) Approve  │
+├────────────────┬────────────────┬───────────────────────────┬───────────────┤
+│ PR queue 3 ≡ ↕ │ Navigator (⌘B) │ Canvas                    │ Chat          │
+│ Search         │ Guide Changes  │ Guide: explanation beside │               │
+│                │ Files     ⋯    │ or above file cards       │ Conversation  │
+│ ↱ Fix search   │ Guide progress │                           │               │
+│   #42 · @alex  │ Threads        │ Files: file tabs          │               │
+│   Open   Dec 1 │ File + threads │ PR: checks, conversation  │               │
+│ ↱ Save filters │                │                           │               │
+│   #58 · @jules │                │                           │               │
+│                │ History        │                           │               │
+└────────────────┴────────────────┴───────────────────────────┴───────────────┘
           ⌘K overlays the canvas; existing diagrams stay in place
 ```
 
@@ -147,41 +146,31 @@ _Check again_; nothing else shows until all are there. Then, with no project yet
 
 ## Levels
 
-- **L1 — Current project and its workspaces**, a horizontal tab bar above the canvas and optional panes.
-  It leaves room for the macOS window buttons at its left, inset 16 px and centered vertically in the 44 px bar. The file sidebar control starts at 96 px,
-  leaving more room after the window controls. The project picker shows the project's name and opens
-  the native menu to switch or add projects. On supported Macs, workspace selection is rendered by a native
-  SwiftUI workspace-button strip, with native project, New workspace, chat and Settings controls. Hovering a tab reveals a native close X; closing hides the tab and preserves its workspace.
-  The command palette reopens closed tabs. Closed tabs remain closed across app restarts; reopening persists too, without deleting the workspace.
-  The leading native sidebar button (⌘B) shows or hides the file sidebar. The existing code-aware file tree
+- **L1 — PR queue across projects.** The first toolbar button toggles the queue independently of the Navigator. Drag its right edge to resize (288 points by default, 220–560 as space allows). On narrow windows it overlays the Navigator.
+  Search matches repository, title, number, author, branch or queued status. Only a nonblank search shows _Other open PRs_ below matching workspaces. Enter opens the first match in its project. Adding and closing rows animates unless reduced motion is on. Filtering and sorting are immediate.
+  Filter and Sort sit side by side above search. Each icon opens a native menu and shows its current choice on hover. The filter highlights when active. The sort arrow shows direction. The Sort menu sets both direction and field: latest direct review request to you (oldest first by default), number, title or author. Missing values come last. Hover the request date for the exact time.
+  _Filter_ remembers _All workspaces_ (default), _Hide blocked PRs_ or _Blocked PRs only_. It applies to the queue and its keyboard shortcuts, leaving _Other open PRs_ searchable. Filtering never closes a workspace. A missing review alone does not count as a blocker. Drafts, conflicts, required branch updates and GitHub blocks beyond review count. The queue restores the last known status on startup. When GitHub recalculates mergeability, it keeps the previous result for the same PR and commit and rechecks just those open PRs once after three seconds. With no previous result, rows show the known review or check status, otherwise _Checking…_. Cached rows alone never trigger auto-close or enable approval. The watcher refreshes the PR after approval.
+  The top Settings dropdown’s _Auto-close Workspaces for Merged PRs_ is opt-in. Enabling it asks once before cleaning up existing and future merged PRs across projects, even with the queue collapsed or filtered. If the active workspace closes, the next remaining row opens, or the previous one at the end. Queue visibility, width, sorting and auto-close persist across restarts. Opening a result keeps the search active. Collapsing the queue clears it.
+  The second sidebar button (⌘B) shows or hides the file sidebar. The existing code-aware file tree
   retains its keyboard navigation, selection and scroll state; indentation is 8 px per directory level
   with tighter row/outer insets, and foreground, selection and git colors follow Code Theme while surfaces follow Appearance; the sidebar has an edge-to-edge surface and
   a draggable divider. Its section selector has no duplicate hide button.
-  New workspace has its own circular group immediately after the tabs, before the GitHub/preview/review/settings/chat group.
   The GitHub mark opens the PR externally. Preview opens the single live environment directly, or a native environment menu
-  when several are available. Both slots remain in place, disabled when unavailable, to keep the tabs steady.
+  when several are available. Both slots remain in place, disabled when unavailable.
   The agent pane has no duplicate hide toggle; the main bar controls its visibility.
-  The PR overview has its own toolbar button. Submit Review floats at the main panel’s bottom-right with compact padding and the pending-thread count. The old Review menu is removed; closed workspaces reopen through the command palette. Range selection belongs to the Changes Commits/Turns pane. The adjacent
+  The PR overview has its own toolbar button. Range selection belongs to the Changes Commits/Turns pane. The adjacent
   Settings dropdown groups canvas display options and Settings. Appearance, Soft Dark and Code Theme live in Settings → Appearance. File sidebar layout options live only in its dots menu.
-  macOS owns selection and focus feedback. The active workspace has a glass capsule in the shared strip;
-  the project picker and right-side actions have matching 32 px capsules. Minimum widths keep controls
-  legible; when workspaces overflow, the active one stays visible; the command palette can switch to any workspace.
-  Control-Tab / Control-Shift-Tab cycle workspaces; Command-1–8 select by position, Command-9 selects the last. Command-W closes the current tab. HTML dialogs keep the native glass bars visible and disable their controls;
-  dialog bounds clear the bars. Other systems and accessibility fallback modes use the compact HTML tabs described below.
-  Workspace tabs share a compact rounded strip, shrinking to fit the available space. All tabs have equal widths that stay stable when selection changes. The selected workspace
-  gets a raised pill; inactive tabs use quiet separators. When their minimum
-  widths no longer fit, the strip scrolls horizontally without a visible scrollbar; the selected tab is
-  brought into view. Each shows its PR title (number or branch while offline), PR number, PR/branch icon and agent
+  Control-Tab / Control-Shift-Tab cycle visible rows; Command-1–8 select by position, Command-9 selects the last. Command-W or the hover × asks before deleting the workspace, its worktree and local history. Git refuses dirty or locked worktrees; the row returns with an error. Opening the PR again starts fresh.
+  Queue rows share the Guide’s title, metadata, hover and selection styles. The PR or branch icon sits where the Guide shows a section number. The review request date sits beside the written status.
+  Selecting a workspace scrolls its row into view. Closing a row keeps the queue in place. Each shows its PR title (number or branch while offline), PR number, written status, PR/branch icon and agent
   status dot (amber: waiting on permission, pulsing blue: working, green: done). The branch and full title are in
-  the tooltip. Left/Right and Home/End switch tabs from the keyboard. Right-click offers _Remove Workspace…_,
-  with the existing confirmation: comments, reviewed files and sessions are deleted, the worktree stays on disk.
-  There is no workspace sidebar. New workspace (+), the chat toggle and Settings stay visible after the tabs.
-  The rest of the screen belongs to the current project. _Add Project…_ opens the _Open a project_ dialog with
+  the tooltip. Up/Down and Home/End switch rows from the keyboard. Right-click offers the same _Close Workspace…_ action.
+  Settings → Repositories lets you switch projects or add a repository. _Add Project…_ in ⌘K opens the same browser in a dialog with
   search, _Add Local Repository…_, _New Project…_, existing projects and GitHub repositories. Esc or a click
   outside closes it. Local projects work without GitHub (ADR 0040).
 
-  _New Workspace_ opens the _New workspace_
-  dialog over the window, the project under its title, with one search field. It finds the repository's open PRs (by
+  _New Workspace_ in the command palette (⌘K) opens the _New workspace_
+  dialog over the window. Choose a repository under its title to keep the search and reset the base branch to that repository's default. The search finds the repository's open PRs (by
   title, number, author or branch), each with a PR icon (grey for a draft), its title, `#number · author · branch`,
   when it was updated, and _Has a workspace_ if it does; and its branches on GitHub without an open PR (the default one
   and those with a workspace marked), where picking one works on it as it is there. What's typed that isn't a branch
@@ -220,7 +209,7 @@ _Check again_; nothing else shows until all are there. Then, with no project yet
   _View > Back_ (⌥⌘←) and _View > Forward_ (⌥⌘→), or the chevrons in the canvas bar, step through what the canvas
   showed (ADR 0025): each whole file opened (from _Files_, Open Quickly, Go to Definition or Find Usages), each file
   picked in _Changes_, each switch between _Changes_ and _Files_, each commit or view picked, and each workspace opened;
-  Back into another workspace's step opens that workspace again. Picking a workspace tab restores its
+  Back into another workspace's step opens it if it still exists. Picking a queue row restores its
   last canvas selection and scroll, with one loading state for an uncached destination. Reviewed files do not briefly
   appear before the review state loads. Each step comes back scrolled where it was left, the
   file diffs by the one at the top. The keys work wherever the focus is, the Navigator included; the menu items and
@@ -293,8 +282,8 @@ _Check again_; nothing else shows until all are there. Then, with no project yet
   thread**, for exploring or changing the code with the agent. The agent's explanations and findings start agent
   threads too. Replies have no mode switch: an agent thread sends replies to the agent, and a comment thread keeps replies as comments. With a PR, a box on _Comment_ (a new comment thread, or a reply in one) has
   a _Post to GitHub_ checkbox on its left, one global preference like the toggle: on, sending posts the comment to the
-  PR at once as plain discussion, no review (on its lines, or in the PR's conversation); off, it waits for _Submit Review_. A post that fails leaves the comment here and
-  says why in a sheet. Own comments show the signed-in author’s avatar and name (or _You_), and a relative timestamp, and the agent's
+  PR at once as plain discussion, no review (on its lines, or in the PR's conversation); off, it stays local. A post that fails leaves the comment here and
+  says why in a sheet. Use the thread’s _Post local comments to GitHub_ button to publish saved comments or retry. Own comments show the signed-in author’s avatar and name (or _You_), and a relative timestamp, and the agent's
   answers _Agent_.
 
   In a comment thread, a comment is a note. In an agent thread, on _Comment_ it's a note for the agent, sent with the
@@ -310,8 +299,8 @@ _Check again_; nothing else shows until all are there. Then, with no project yet
   there or with × in the agent pane, becomes a note again, so _Send to Agent_ can send it later. Stop on a thread
   stops only its own turn.
 
-  The first human message’s author row has a ✓ to resolve the thread: the thread folds to its header (_Resolved_ and its first comment), is
-  left out of _Submit Review_, and the ✓, green now, reopens it. Right of it, a ⋯ button with a native menu:
+  The first human message’s author row has a ✓ to resolve the thread: the thread folds to its header (_Resolved_ and its first comment),
+  and the ✓, green now, reopens it. Right of it, a ⋯ button with a native menu:
   _Delete Thread_ (after a confirmation; the user's comments posted from it are deleted on GitHub too; off, as
   _Delete Thread (others have replied)_, while others' comments are in it, since GitHub keeps those), _Open on
   GitHub_, and in an agent thread _Send to Agent_, which makes the thread's latest note a question, with the notes
@@ -333,29 +322,14 @@ _Check again_; nothing else shows until all are there. Then, with no project yet
   highlighted until it's resolved. If the agent rewrites the section, the thread goes outdated and moves to the top of
   the section. The threads list shows these threads under the view's title, each with its section (_§ 2_).
 
-  **Guide and threads.** The left Navigator defaults to Guide. Its rows are left-aligned and show the section number and a semibold title, with file and added/deleted line totals only for sections with files; sections without files show muted No files subtext. Threads appear beneath their section, grouped under a single filename (or Section discussion), in the same scrolling list. Each thread uses two compact lines: a plain-text preview without markup, then status and one total reply count (human and agent follow-ups combined), without colored dots; line numbers are omitted. Section file/diff counts sit directly below the title without an extra gap; unmatched threads appear under Other threads. Opening an Other thread at its recorded range keeps the current Guide’s sections, file list and review state in the sidebar. Selecting a Guide section or file returns the canvas to the current Guide; Back can reopen the historical thread. Without a saved Guide, the sidebar still lists workspace threads. Guide sidebar sections have 8-point gaps with aligned title, file and avatar columns. Sections connect to file rows with subtle tree branches with slanted connectors, a softly curved last join and no extra gap between file rows. The vertical branch starts just below the section number. Thread rows use softly bordered 12-point pills beneath their file, with small gaps between pills. File rows sit directly on the sidebar background, with Pierre’s language/file-type icons, a filename and per-file added/deleted totals. A muted directory appears only to disambiguate duplicate filenames and truncates in the middle to preserve its ending; deleted filenames are struck through. Selecting a file expands its card even if reviewed, without changing its Reviewed mark or expanding other reviewed cards, and aligns its header below the toolbar. By default Guide lists all changed files, including reviewed files and files without threads. The header’s ⋯ menu offers Only Files with Threads, which respects the current thread filters. Hide Reviewed Files excludes reviewed files and their nested threads. Guide file rows have a right-aligned native Reviewed checkbox, aligned with the section checkbox column. Clicking the filename navigates; clicking the checkbox only changes review state. The menu also independently includes Agent Threads and Comments. An Authors submenu independently includes or excludes each thread author. Human authors are included by default, bot authors excluded using GitHub’s actor type (with bot-login suffix fallback); Show All Authors includes everyone. Explicit author choices override these defaults. Thread previews show the author’s avatar, with a person icon fallback. The header’s muted ⋯ menu has a Hide Resolved Threads checkbox: off (the default) includes open and resolved threads; on lists only open threads. Sections without matching threads simply have no thread rows; there is no No open threads message or show-resolved button in the list. Show Threads opens the left sidebar on Guide. Changes explicitly shows the raw diff, while Guide opens the current or newest guide. The right sidebar holds only Chat, starts directly below the glass toolbar without a standalone header, and keeps its width divider. Prompt attachments and review work open Chat; review sending errors appear in Guide.
+  **Guide and threads.** The left Navigator defaults to Guide. Its rows are left-aligned and show the section number and a semibold title, with file and added/deleted line totals only for sections with files; sections without files show muted No files subtext. Threads appear beneath their section, grouped under a single filename (or Section discussion), in the same scrolling list. Each thread uses two compact lines: a plain-text preview without markup, then status and one total reply count (human and agent follow-ups combined), without colored dots; line numbers are omitted. Section file/diff counts sit directly below the title without an extra gap; unmatched threads appear under Other threads. Opening an Other thread at its recorded range keeps the current Guide’s sections, file list and review state in the sidebar. Selecting a Guide section or file returns the canvas to the current Guide; Back can reopen the historical thread. Without a saved Guide, the sidebar still lists workspace threads. Guide sidebar sections have 8-point gaps with aligned title, file and avatar columns. Sections connect to file rows with subtle tree branches with slanted connectors, a softly curved last join and no extra gap between file rows. The vertical branch starts just below the section number. Thread rows use softly bordered 12-point pills beneath their file, with small gaps between pills. File rows sit directly on the sidebar background, with Pierre’s language/file-type icons, a filename and per-file added/deleted totals. A muted directory appears only to disambiguate duplicate filenames and truncates in the middle to preserve its ending; deleted filenames are struck through. Selecting a file expands its card even if reviewed, without changing its Reviewed mark or expanding other reviewed cards, and aligns its header below the toolbar. By default Guide lists all changed files, including reviewed files and files without threads. The header’s ⋯ menu offers Only Files with Threads, which respects the current thread filters. Hide Reviewed Files excludes reviewed files and their nested threads. Guide file rows have a right-aligned native Reviewed checkbox, aligned with the section checkbox column. Clicking the filename navigates; clicking the checkbox only changes review state. The menu also independently includes Agent Threads and Comments. An Authors submenu independently includes or excludes each thread author. Human authors are included by default, bot authors excluded using GitHub’s actor type (with bot-login suffix fallback); Show All Authors includes everyone. Explicit author choices override these defaults. Thread previews show the author’s avatar, with a person icon fallback. The header’s muted ⋯ menu has a Hide Resolved Threads checkbox: off (the default) includes open and resolved threads; on lists only open threads. Sections without matching threads simply have no thread rows; there is no No open threads message or show-resolved button in the list. Show Threads opens the left sidebar on Guide. Changes explicitly shows the raw diff, while Guide opens the current or newest guide. The right sidebar holds only Chat, starts directly below the glass toolbar without a standalone header, and keeps its width divider. Prompt attachments open Chat.
 
-  Review → _Submit Review N_ (N the open comment threads; on with open comment threads or a PR) opens a dialog, like GitHub's
-  _Finish your review_. Agent threads aren't in it. The comment threads, compact: a checkbox, where it is and its first
-  comment (a click closes the dialog and shows the thread), how many entries it has and what posting does with it
-  (_comment on the lines_, _in the conversation_, _reply_, _resolve_ or _reopen_, _on GitHub already_), and under it
-  each of its comments not on GitHub yet in a box to edit, which edits the comment. With none, it says _No open comment
-  threads. Agent threads become one with Summarize as Comment._ At the bottom, with a PR, a summary for the review and
-  _Comment_ · _Approve_ · _Request Changes_ (not on your own PR), then three buttons. _Copy as Prompt_ puts the picked
-  threads on the clipboard as the message the agent would get (the bar says _Copied_). _Send to Agent_ sends them in
-  one message to the agent pane's session: where each points, the code and its comments, asking the agent to analyze the
-  changes, answer what's open and prepare implementation instructions; the chat shows it as a card (_Review sent to Agent · N threads_) and the bar says
-  _Agent working on N threads_ until the turn ends. _Post to GitHub…_ (only with a PR) asks, then posts the picked
-  threads' comments as written: those on the PR's diff in one review, the others as comments in the PR's
-  conversation, led by a permalink GitHub shows as the highlighted code. If the user has a review in progress on
-  GitHub, it asks again first: _You have a review in progress on this PR on GitHub_, with how many comments it has,
-  and _Add and Submit_; nothing is posted without it. The dialog closes once posted. Every posted comment is linked:
-  replies there show in its thread, edits and deletes go both ways, and threads on the diff resolve with GitHub's.
+  **Approve.** The button appears from the queue as soon as the workspace switches and enables when the opened commit matches the PR. On another author’s open PR, click the green _Approve_ button in the top-right toolbar, then _Confirm_ in the same spot within five seconds. Escape, losing focus or switching workspaces cancels confirmation. Approval sends only the reviewed commit, never comments or resolutions. A changed PR or pending GitHub review shows an error in the bar. Post comments inline or ask the agent.
 
   **Threads from GitHub** ([ADR 0037](adr/0037-pull-request-sync-and-posting.md)). A PR's review threads show between
   the lines like any thread, their header saying _on GitHub_, each comment under its author (_@ana on GitHub_). Replies
   are the user's comments, posted as written; the user's own comments there, wherever written, are theirs to edit and
-  delete, and _Open on GitHub_ is in the ⋯ menu. Resolving one goes to GitHub at once while _Post to GitHub_ is on, else with the next _Submit Review_; the ✓'s tooltip says which. A comment posted from
+  delete, and _Open on GitHub_ is in the ⋯ menu. Resolving one goes to GitHub at once while _Post to GitHub_ is on, otherwise it stays local; the ✓'s tooltip says which. A comment posted from
   here says _posted_.
 
   **The PR panel.** The PR's chip in the canvas bar (_#12_, a dot for its checks: green, red, amber running, grey)
@@ -366,8 +340,8 @@ _Check again_; nothing else shows until all are there. Then, with no project yet
   files, oldest first, a card each. _Checks_: the head's failing and running
   ones, each with _Details_, the rest folded under _12 passed, 3 skipped_; a failing one has _Send to Agent_, which
   sends it with the end of its log to the agent pane's session (a card in the chat); under them _Ready for Review_ (a
-  draft) or the merge state and _Merge…_ (a menu of the repository's merge methods, then a confirmation). Last, _Add
-  a comment_: a box and _Comment on GitHub_. The side column: _Reviewers_ with where they are, _Assignees_ with
+  draft) or the merge state and _Merge…_ (a menu of the repository's merge methods, then a confirmation).
+  The side column: _Reviewers_ with where they are, _Assignees_ with
   _Assign yourself_, _Labels_. The Commits pane shows
   each pushed commit's checks as a dot before its sha.
 
@@ -386,7 +360,7 @@ _Check again_; nothing else shows until all are there. Then, with no project yet
   commit), and its _Reviewed_ ticks stay; once the worktree has moved on (new commits or edits), an amber bar says so. Picking a commit hides the view, and the other way round.
 
 - **L4 — Agent pane**, right of the canvas; its border can be dragged. The speech-bubble button at its header's left
-  hides it. The persistent speech-bubble button in the workspace tab bar toggles it, as does
+  hides it. The persistent speech-bubble button in the workspace bar toggles it, as does
   _Show or Hide the Agent Pane_ in the command palette. It defaults to collapsed; an explicit choice is kept
   across restarts. A turn that
   fails because the agent is signed out (an expired login) shows _Sign In to Claude Code_ (or _Codex_) under its error:
@@ -550,7 +524,7 @@ Switching Guide, Changes and Files reuses event-owned cached data. Visited Chang
 
 The full file list is enumerated with bulk git commands, including untracked files and excluding unstaged deletions, without a synchronous filesystem stat for every path on Electron’s main thread. Saved Guides read their immutable range immediately while the first GitHub/fetch check runs. Live Changes waits for the actual worktree check. Cached returns do not repeat local work just because a pane mounted.
 
-Warm tab/workspace returns draw previously read cards immediately, without an estimated-height placeholder phase. Saved Guide destinations prepare their pinned data and initial cards before replacing the current canvas; rapid workspace picks use only the latest request. Uncached cards still load lazily and live Changes continues to use the checked worktree.
+Picking a workspace immediately highlights its queue row and updates the title. The spinner and _Loading workspace…_ fade in after 100 ms so they don't flash on fast returns. The canvas restores the reading position and gives visible code cards up to a second to render before showing them. Rapid picks keep the latest selection even when earlier reads finish later. Offscreen cards still load lazily and live Changes continues to use the checked worktree.
 
 Large Files trees prepare their ordering off the UI thread, retaining Pierre’s natural folder/file ordering and keyboard behavior. Scroll offsets save immediately; anchor and reading-position measurements are coalesced to one pass per display frame, with pending work cancelled on navigation. Shared language icons mount once per window.
 
@@ -562,7 +536,7 @@ Changes lists each file’s thread pills directly below its filename, using the 
 
 Thread disclosure controls precede the author in expanded headers and the summary in collapsed headers; resolve and options stay on the right. File-card disclosures use the same 14-point chevron as the unchanged-lines controls, with a brighter chevron on hover and no background change. Paired context chevrons have extra vertical separation. All file and context disclosures share the measured center of the line-number column, including files with wider line numbers, with the header border inset compensated.
 
-Page zoom (⌘+/⌘−, reset with ⌘0) scales review content. The native workspace tab bar keeps its 44-point window height and native control sizes, with constant traffic-light spacing and full-window width; sidebar and sticky-content clearances follow that fixed height.
+Page zoom (⌘+/⌘−, reset with ⌘0) scales review content. The native workspace bar keeps its 44-point window height and native control sizes, with constant traffic-light spacing and full-window width; sidebar and sticky-content clearances follow that fixed height.
 
 Draft comment close controls sit eight points inside the textarea border, with reserved text padding, so their hover backgrounds stay within the outlined field.
 
@@ -578,9 +552,7 @@ The PR overview uses the same canvas/card surfaces and 12-point corners as revie
 
 Development launches identify as coxswain in the macOS Dock. Inline Mermaid diagrams remain bounded in height and expand through their corner icon; source theme directives cannot override the app palette.
 
-Shared modals center an elevated theme-aware surface with 20-point outer corners, a subdued blurred backdrop, 24-point content insets, clear title/description hierarchy and a separated action footer. Fields use 12-point corners and a subtle focus ring. Update Guide labels the multiline instructions and explains that they persist for automatic updates; Submit Review uses a wider surface with inset thread cards and separate summary/verdict/actions. Tab stays within the dialog; Escape dismisses it and focus returns to the previous control.
-
-Submit Review always shows Comment, Approve and Request Changes. On the viewer’s own PR, Approve and Request Changes are disabled with an explanation; the choices remain visible so the dialog’s capabilities are clear. Other authors’ PRs allow verdict selection independently of draft thread count.
+Shared modals center an elevated theme-aware surface with 20-point outer corners, a subdued blurred backdrop, 24-point content insets, clear title/description hierarchy and a separated action footer. Fields use 12-point corners and a subtle focus ring. Update Guide labels the multiline instructions and explains that they persist for automatic updates. Tab stays within the dialog; Escape dismisses it and focus returns to the previous control.
 
 Opening PR overview preserves the Guide sidebar’s reading highlight and scroll position. Guide tracking and automatic sidebar reveal pause until the review canvas returns; delayed resize/scroll callbacks from its removed canvas are ignored.
 
@@ -589,8 +561,6 @@ Update Guide includes Model and Effort pickers with App default and Agent defaul
 Model menus remain usable while model-specific effort choices load. Discovery results are reused for five minutes, and temporary-session teardown does not delay showing the choices.
 
 Update Guide includes a Claude Code/Codex agent switch above Model and Effort, plus Use app default to reset overrides. Switching agents clears incompatible model/effort overrides and loads that agent’s saved Guide defaults; the choice applies only to the requested update.
-
-Submit Review is anchored inside the main canvas panel, outside its scrolling content. Opening or resizing Chat moves the button with the panel edge; it never covers the right sidebar.
 
 Guide option loading uses a small spinner in the picker’s reserved chevron slot, with an accessible busy/status label. It adds no row or height to Update Guide or Settings.
 
@@ -625,8 +595,6 @@ Changes omits Implementation, Tests or Generated category sections when they con
 
 Changes, Implementation/Tests/Generated and folder file counts show reviewed/changed when reviewed files are visible, and only the unreviewed count when they are hidden. Category file counts sit directly beside the category name with a 1 px downward optical alignment; fixed-width diff totals and the Reviewed checkbox remain aligned on the right. Added/deleted totals continue describing the visible files.
 
-Submit Review omits the No open comment threads empty-state notice when Approve is selected; approving without comments is a normal review.
-
 The Changes canvas all-reviewed empty state is centered horizontally and vertically in its available body, matching the sidebar’s text size, muted colour and spacing.
 
 Guide sidebar auto-follow smoothly reveals the active file row, falling back to its section title when the file is filtered out. It scrolls only when that row is outside the sidebar viewport. A critically damped reveal accelerates gently and preserves velocity when the active target changes; the offset is never directly mapped to canvas scrolling. Repeated identical reading markers do not restart scrolling, and manual sidebar input cancels the current movement. Reduce Motion remains immediate.
@@ -637,9 +605,9 @@ Guide reading markers update a per-window transient store subscribed to by the G
 
 The Changes remaining count is readied from the live diff while Guide displays its pinned range. Loading review state is unknown, rather than temporarily counted as all files unreviewed, so switching to Changes never flashes the full count.
 
-Workspace-tab PR icons use green for open PRs, a filled green checkbox when approved, purple when merged and orange for merge conflicts or failing CI. On open PRs, conflict/failure takes priority over approval. Closed PRs retain red; branch-only tabs retain their normal neutral icon. Native macOS tabs and web fallback tabs share the same colour rules.
+Open PRs show a filled green checkmark when GitHub reports approval or the viewer has approved. The text still shows pending or failed checks, conflicts and other blockers. Unapproved PRs use orange for conflicts or failing CI. Merged PRs remain purple, closed PRs red and branch-only rows neutral.
 
-Merge-conflicting workspace tabs use a filled orange square with an exclamation mark. Approved titles keep the normal text colour; only the status icon is green.
+Unapproved PRs with merge conflicts use a filled orange square with an exclamation mark. Approved titles keep the normal text colour; only the status icon is green.
 
 Bot identity is cached with mirrored review comments, so previously synced bots are excluded immediately on workspace open without waiting for live GitHub metadata. Older comments learn identity on their next successful sync. Explicitly showing a bot still includes it.
 
@@ -651,9 +619,9 @@ Changes tab, category and folder counts follow sidebar visibility: when reviewed
 
 Settings → Guides → Default Prompts provides multiline Guide and Review Comment editors, each with Save and Restore Default. Saved prompts apply across workspaces to future generation, including automatic Guide regeneration and agent-authored Guides. Workspace Guide instructions retain precedence. Existing Guides and comments remain unchanged until updated. Output-format requirements remain app-owned.
 
-Settings uses two columns below the shared window header: an edge-to-edge left sidebar uses the app’s shared list rows and selection styling for Appearance, Accounts, Connections, Guides and About. The selected section fills the remaining right-hand width and scrolls independently. Appearance includes colour mode and Code Theme; Accounts contains GitHub; Guides contains agent/model/effort and Default Prompts. Content uses the shared cards, controls, spacing and muted text. Switching sections preserves unsaved prompt edits until Settings closes.
+Settings uses two columns below the shared window header: an edge-to-edge left sidebar uses the app’s shared list rows and selection styling for Appearance, Accounts, Repositories, Connections, Guides and About. The selected section fills the remaining right-hand width and scrolls independently. Appearance includes colour mode and Code Theme; Accounts contains GitHub; Guides contains agent/model/effort and Default Prompts. Content uses the shared cards, controls, spacing and muted text. Switching sections preserves unsaved prompt edits until Settings closes.
 
-Settings opens as a closable Settings tab alongside workspace tabs in the normal top bar, retaining the project switcher and shared window controls. There is no separate Settings header or Done button in this tab. Selecting a workspace returns to its retained canvas; the Settings tab stays open with unsaved edits preserved. Closing it (including ⌘W while selected) returns to the workspace. ⌘, and Settings in the top dropdown open or select the single tab. Back/Forward include Settings via the router location. With no project, Settings remains accessible as a standalone screen.
+Settings opens as a closable row below the PR queue, retaining the shared window controls. There is no separate Settings header or Done button when embedded. Selecting a workspace returns to its retained canvas; the Settings row stays open with unsaved edits preserved. Closing it (including ⌘W while selected) returns to the workspace. ⌘, and Settings in the top dropdown open or select the single row. Back/Forward include Settings via the router location. With no project, Settings remains accessible as a standalone screen.
 
 Settings typography uses an 18-point semibold page title, 14-point semibold section headings, 13-point field labels and controls, and 12-point muted helper text with a bounded reading width. Prompt editors use 13-point text with 20-point line spacing; concise helper copy sits below labels rather than competing with section headings.
 
@@ -734,6 +702,6 @@ Settings
 
 Settings → Connections lists supported implementation tools, initially Amp, with Connect/Disconnect and connection/error feedback. Connecting verifies the installed CLI’s existing sign-in and saves the preference. No account token is stored in coxswain. Review agents discover only connected tools, can inspect their existing threads and send follow-up messages only when the user asks. The external thread can edit its own working directory. Follow-ups submit to the thread’s existing remote executor; submission is not task completion, so the reviewer checks the thread for results. Coxswain does not start a competing local executor or retry uncertain delivery automatically. Disconnect blocks future tool calls without requiring a review-session restart; work already sent can continue. With no connected tool, the review agent offers provider-neutral implementation instructions. The review-only default remains in force. Connections are separate from the Claude Code/Codex review-agent picker.
 
-Guide updates, including those triggered after Update from Remote, check open code threads against the pinned code. Verified addressed threads resolve locally and show a green background in the canvas and sidebar. The fill matches added diff lines and the summary text uses the diff’s default foreground for the selected code theme and appearance, including Soft Dark. Resolved conversations collapse by default, including when restored as the selected thread. Their collapsed canvas row shows “Resolved ·” and the complete resolution summary, wrapping to multiple lines without truncation; expanding preserves the summary above the original conversation. Sidebar metadata shows the same summary, with its full text available on hover. Uncertain, partial or concurrently changed threads stay open. Automatic resolutions wait for Submit Review before reaching GitHub. Reopen clears the summary. Existing manually/GitHub-resolved threads also use the green surface, retaining their original preview when no summary exists.
+Guide updates, including those triggered after Update from Remote, check open code threads against the pinned code. Verified addressed threads resolve locally and show a green background in the canvas and sidebar. The fill matches added diff lines and the summary text uses the diff’s default foreground for the selected code theme and appearance, including Soft Dark. Resolved conversations collapse by default, including when restored as the selected thread. Their collapsed canvas row shows “Resolved ·” and the complete resolution summary, wrapping to multiple lines without truncation; expanding preserves the summary above the original conversation. Sidebar metadata shows the same summary, with its full text available on hover. Uncertain, partial or concurrently changed threads stay open. Automatic resolutions stay local. Reopen clears the summary. Existing manually/GitHub-resolved threads also use the green surface, retaining their original preview when no summary exists.
 
-Workspace PR tabs show the creator’s @login beside the PR number in native and fallback controls. Hover/accessibility text includes the author; missing/deleted authors omit that metadata. The PR overview labels its author explicitly as “Created by”.
+PR queue rows show the creator’s @login beside the PR number. Hover/accessibility text includes the author; missing/deleted authors omit that metadata. The PR overview labels its author explicitly as “Created by”.

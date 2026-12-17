@@ -21,6 +21,8 @@ export const uiMetrics = {
 } as const;
 
 export const muted = "text-neutral-500 dark:text-neutral-400";
+export const sidebarTitle = "text-[13px] leading-5 font-semibold";
+export const sidebarMeta = cn("text-[11px] opacity-80", muted);
 // The lines between panes and around cards.
 export const divider = "border-neutral-200 dark:border-neutral-800";
 // A row or toggle that can be the current one: filled while it is, a wash on hover while not.

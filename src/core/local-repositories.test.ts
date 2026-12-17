@@ -11,8 +11,14 @@ import { openDatabase } from "./db.ts";
 const temp = realpathSync(mkdtempSync(join(os.tmpdir(), "coxswain-local-")));
 const home = mock.method(os, "homedir", () => temp);
 syncBuiltinESMExports();
-const { addLocalRepository, createRepository, listBranches, openWorktree } =
-  await import("./git.ts");
+const {
+  addLocalRepository,
+  createRepository,
+  listBranches,
+  openWorktree,
+  closeWorkspace,
+  openedWorktree,
+} = await import("./git.ts");
 const { openBranchWorkspace } = await import("./workspaces.ts");
 home.mock.restore();
 syncBuiltinESMExports();
@@ -77,6 +83,41 @@ test("a local repository is used in place, its worktrees outside it, without Git
   // An origin on github.com makes it a GitHub project.
   git(repo, "remote", "add", "origin", "git@github.com:acme/app.git");
   assert.equal((await addLocalRepository(db, repo)).github, "acme/app");
+});
+
+test("close removes only the dedicated worktree and its history, never dirty files or the project", async (t) => {
+  const db = openDatabase(join(temp, "close.db"));
+  t.after(() => db.destroy());
+  const repo = join(temp, "projects/close");
+  const project = await createRepository(db, repo);
+  const w = await openBranchWorkspace(db, project.id, "topic", "main");
+  assert.equal((await openWorktree(db, w.id)).status, "ok");
+  const tree = await openedWorktree(db, w.id);
+  const path = join(tree, "local.txt");
+  writeFileSync(path, "keep me");
+  await db
+    .insertInto("entries")
+    .values({ workspace_id: w.id, kind: "note", body: "local note", created_at: "" })
+    .execute();
+  await db
+    .insertInto("settings")
+    .values({ key: `guides.instructions.${w.id}`, value: "test" })
+    .execute();
+  await assert.rejects(closeWorkspace(db, w.id), /untracked|modified/);
+  assert.ok(existsSync(path));
+  assert.equal((await db.selectFrom("entries").select("id").execute()).length, 1);
+  rmSync(path);
+  await Promise.all([openWorktree(db, w.id), closeWorkspace(db, w.id)]);
+  assert.ok(!existsSync(tree));
+  assert.ok(!git(repo, "worktree", "list", "--porcelain").includes(tree));
+  assert.equal(git(repo, "symbolic-ref", "--short", "HEAD"), "main");
+  assert.equal(git(repo, "rev-parse", "topic"), git(repo, "rev-parse", "main"));
+  assert.deepEqual(await db.selectFrom("entries").select("id").execute(), []);
+  assert.deepEqual(
+    await db.selectFrom("settings").select("key").where("key", "like", "guides.%").execute(),
+    [],
+  );
+  assert.deepEqual(await db.selectFrom("workspaces").select("id").execute(), []);
 });
 
 test("a new project is a new folder with an empty first commit", async (t) => {

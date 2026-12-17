@@ -17,11 +17,7 @@ so HTML labels in the same page cannot be layered above it; the controls on the 
   transparent BrowserWindows or expose the desktop. Both the window and the page remain opaque.
 - The workspace bar is positioned over a full-height scrolling canvas. Initial and
   final padding keep the first and last lines reachable. The native islands sample the live page underneath.
-  Navigation, chat, code and file cards retain solid surfaces. Workspace selection also uses a native
-  SwiftUI workspace-button strip in the full-width glass workspace bar; project switching, New workspace, chat
-  and Settings are native controls too. macOS owns drawing, focus, selection and pressed feedback.
-  Hovering a tab reveals a native close button. Closed workspaces reopen through the command palette; explicit removal
-  remains a separate action. Unsupported/accessibility modes use the HTML tab strip.
+  Navigation, chat, code and file cards retain solid surfaces. The searchable PR queue uses the same solid sidebar on all platforms. Its toggle and the repository and workspace title live in the workspace bar alongside native chat and Settings controls. Queue search opens PR workspaces directly. The command palette retains the branch and PR picker. The native Settings dropdown offers automatic cleanup of merged PRs.
   Page zoom applies to review content while the native workspace bar stays at 44 window points. The preload
   publishes Electron's current zoom factor on document load and resize; inverse CSS zoom keeps the bar's
   DOM anchors and native intrinsic sizes in the same units. Sidebar and canvas clearance compensate for
@@ -45,10 +41,9 @@ and a restrictive CSP allows only the generated SVG, inline styles and the gestu
 Reduced Transparency, high contrast and unsupported systems use the shared solid web dialog instead.
 Trackpad pinch scales the SVG around the pointer; ordinary wheel events pan freely without scrollbar limits; pointer dragging also pans. The native and web previews share this gesture handler and have no zoom toolbar.
 
-The workspace bar uses a passthrough glass backdrop and separate native islands for the project, workspace
-strip and right-side action group, so blank toolbar space remains draggable. It overlays a canvas scrollport that starts at the top of the window, so its glass samples
+The workspace bar uses a passthrough glass backdrop and separate native islands for sidebar toggles, title and right-side actions. It overlays a canvas scrollport that starts at the top of the window, so its glass samples
 scrolling changes too. There is no inner canvas toolbar. Sticky file headers and section text clear the main bar by the same 24/40-point gutter used on the sides,
-with initial content at the same inset and matching final padding. There is no bottom bar; review threads are nested under files/sections in the left Guide and Changes sidebar, and the right sidebar holds Chat. Submit Review floats at the main canvas panel’s bottom-right, clear of Chat. Side panes retain their 44-point top inset. The PR overview has its own toolbar button, range selection belongs to Changes’ Commits/Turns pane, and app/display settings share one native dropdown.
+with initial content at the same inset and matching final padding. There is no bottom bar; review threads are nested under files/sections in the left Guide and Changes sidebar, and the right sidebar holds Chat. Approve sits at the far right of the toolbar, after the sidebar toggle. Side panes retain their 44-point top inset. The PR overview has its own toolbar button, range selection belongs to Changes’ Commits/Turns pane, and app/display settings share one native dropdown.
 
 ## Alternatives considered
 

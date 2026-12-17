@@ -85,7 +85,7 @@ const Side = ({
 );
 
 // The PR panel (ADR 0037), the canvas's PR location, laid out like the PR's page on GitHub: its title and state, then
-// a column of the description, the conversation, the checks with merging under them and a comment box, beside a
+// a column of the description, the conversation, the checks with merging under them, beside a
 // column of its people and labels (under it in a narrow canvas).
 // Everything it changes on GitHub is a click of the user's: nothing is posted, merged or edited on its own.
 export function PullRequestPanel(props: { workspaceId: number; pr: PullRequestDetails }) {
@@ -117,7 +117,6 @@ export function PullRequestPanel(props: { workspaceId: number; pr: PullRequestDe
               <Description pr={pr} change={change} />
               <Conversation pr={pr} />
               <Checks workspaceId={workspaceId} pr={pr} change={change} />
-              <CommentBox change={change} />
             </div>
             <People pr={pr} change={change} />
           </div>
@@ -445,31 +444,6 @@ function Conversation({ pr }: { pr: PullRequestDetails }) {
         </Card>
       ))}
       {!pr.conversation.length && <div className={cn("text-xs", muted)}>No comments yet.</div>}
-    </Section>
-  );
-}
-
-// A new comment on the PR, at the end of its page; it goes to GitHub when sent.
-function CommentBox({ change }: { change: Change }) {
-  const [body, setBody] = useState("");
-  const send = async () => {
-    if (body.trim() && (await change({ kind: "comment", body: body.trim() }))) setBody("");
-  };
-  return (
-    <Section title="Add a comment">
-      <TextArea
-        long
-        rows={2}
-        value={body}
-        onChange={(e) => setBody(e.target.value)}
-        onSubmit={() => void send()}
-        placeholder="Comment on the PR (⌘Enter to send to GitHub)"
-      />
-      <div className="flex justify-end">
-        <Button disabled={!body.trim()} onClick={() => void send()}>
-          Comment on GitHub
-        </Button>
-      </div>
     </Section>
   );
 }

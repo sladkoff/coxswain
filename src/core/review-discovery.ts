@@ -1,4 +1,4 @@
-import { dismissedPullRequestKey } from "./workspaces.ts";
+import { dismissedPullRequestKey, nextWorkspaceId } from "./workspaces.ts";
 import type { Db } from "./db";
 import { emit, onEvent } from "./events.ts";
 import { listDirectReviewRequests } from "./github.ts";
@@ -56,6 +56,7 @@ export function startReviewDiscovery(db: Db) {
           const added = await db
             .insertInto("workspaces")
             .values({
+              id: nextWorkspaceId,
               project_id: project.id,
               pr_number: pr.number,
               last_opened_at: "1970-01-01T00:00:00.000Z",

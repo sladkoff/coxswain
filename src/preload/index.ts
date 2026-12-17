@@ -38,11 +38,10 @@ import type {
   PullRequestTitles,
   RepoPage,
 } from "../core/github";
-import type { Posting, PullRequestChange, PullRequestRef, ReviewPost } from "../core/pull-requests";
+import type { PullRequestChange, PullRequestRef } from "../core/pull-requests";
 import type { AttachedPrompt, View } from "../core/views";
 import type { Project } from "../core/projects";
 import type { NewEntry, ReviewEntry } from "../core/review";
-import type { DraftThread } from "../core/review-draft";
 import type { SetupCheck } from "../core/setup";
 import type { Workspace } from "../core/workspaces";
 import type { AgentCommand, AgentStatus, SessionState } from "../core/session-state";
@@ -55,6 +54,7 @@ import type {
   GuideDescriptionPosition,
   ViewSettings,
   UiPreferences,
+  QueueSort,
 } from "../shared/ui-preferences";
 export type {
   GuideOptions,
@@ -113,12 +113,15 @@ const api = {
   createProject: (): Promise<Project | null> => ipcRenderer.invoke("projects:create"),
   listPullRequests: (owner: string, name: string): Promise<PullRequestList> =>
     ipcRenderer.invoke("github:list-pulls", owner, name),
-  // The rail's titles: title and state of the workspaces' PRs, open or not.
+  getQueueSnapshot: (): ReturnType<typeof import("../core/queue-status").getQueueSnapshot> =>
+    ipcRenderer.invoke("github:queue-snapshot"),
   listPullRequestTitles: (
     owner: string,
     name: string,
     numbers: number[],
-  ): Promise<PullRequestTitles> => ipcRenderer.invoke("github:pull-titles", owner, name, numbers),
+    recheckOf?: number,
+  ): Promise<PullRequestTitles> =>
+    ipcRenderer.invoke("github:pull-titles", owner, name, numbers, recheckOf),
   cloneProject: (projectId: number): Promise<CloneResult> =>
     ipcRenderer.invoke("git:clone", projectId),
   // ADR 0030: what the workspace's worktree is on, as the core's last check of GitHub found it (the first check's
@@ -188,8 +191,6 @@ const api = {
   getAutoUpdate: (workspaceId: number): Promise<boolean> =>
     ipcRenderer.invoke("workspaces:auto-update", workspaceId),
   getClosedWorkspaceTabs: (): Promise<number[]> => ipcRenderer.invoke("workspaces:closed-tabs"),
-  setWorkspaceTabOpen: (workspaceId: number, open: boolean): Promise<void> =>
-    ipcRenderer.invoke("workspaces:tab-open", workspaceId, open),
   listWorkspaces: (projectId: number): Promise<Workspace[]> =>
     ipcRenderer.invoke("workspaces:list", projectId),
   openWorkspace: (workspaceId: number): Promise<void> =>
@@ -297,30 +298,25 @@ const api = {
     ipcRenderer.invoke("review:ask", question),
   // A thread's Stop: its question comes off the queue, or the turn answering it stops.
   stopQuestion: (threadId: number): Promise<void> => ipcRenderer.invoke("review:stop", threadId),
-  // Submit Review's draft: the open comment threads, with the comments not on GitHub yet.
-  draftReview: (workspaceId: number): Promise<DraftThread[]> =>
-    ipcRenderer.invoke("review:draft", workspaceId),
   // An agent thread's Summarize as Comment: the comment it comes to, from the summary model, for the user to edit.
   summarizeThread: (threadId: number): Promise<string> =>
     ipcRenderer.invoke("review:summarize", threadId),
   // A new comment thread on the lines or passage of the thread given.
   addCommentAt: (threadId: number, body: string): Promise<number> =>
     ipcRenderer.invoke("review:add-comment-at", threadId, body),
-  // Every open comment thread to the agent pane's session in one message, or the picked ones; resolves when the
-  // agent's turn ends.
-  sendReview: (workspaceId: number, threadIds?: number[]): Promise<TurnResult> =>
-    ipcRenderer.invoke("review:send-all", workspaceId, threadIds),
   // ADR 0037: the workspace's PR for its panel, as the core's last check found it.
   readPullRequest: (workspaceId: number): Promise<PullRequestResult> =>
     ipcRenderer.invoke("github:pull-request", workspaceId),
   // A comment thread's comments not on GitHub yet, posted at once as a review of their own.
   postComment: (workspaceId: number, threadId: number): Promise<{ status: "ok" } | GitHubProblem> =>
     ipcRenderer.invoke("github:post-comment", workspaceId, threadId),
-  // Posts the picked threads' comments, as written, as one review.
-  // A review of the user's in progress on GitHub comes back as pending, to ask before adding to it.
-  postReview: (workspaceId: number, post: ReviewPost): Promise<Posting> =>
-    ipcRenderer.invoke("github:post-review", workspaceId, post),
-  // The PR panel's changes on GitHub: description, a comment, assigning yourself, ready for review, merge.
+  approvePullRequest: (
+    workspaceId: number,
+    id: string,
+    head: string,
+  ): Promise<{ status: "ok" } | GitHubProblem> =>
+    ipcRenderer.invoke("github:approve", workspaceId, id, head),
+  // The PR panel's changes on GitHub: description, assigning yourself, ready for review, merge.
   changePullRequest: (
     workspaceId: number,
     pr: PullRequestRef,
@@ -330,9 +326,6 @@ const api = {
   // A failed check to the agent pane's session; resolves when the agent's turn ends.
   sendCheck: (workspaceId: number, check: Check): Promise<TurnResult> =>
     ipcRenderer.invoke("github:send-check", workspaceId, check),
-  // The same message, put on the clipboard instead; false if there are no threads.
-  copyReviewPrompt: (workspaceId: number, threadIds?: number[]): Promise<boolean> =>
-    ipcRenderer.invoke("review:copy-prompt", workspaceId, threadIds),
   onQuestionChat: (callback: (threadId: number, entry: ChatEntry) => void) => {
     const listener = (_: unknown, id: number, entry: ChatEntry) => callback(id, entry);
     ipcRenderer.on("review:chat", listener);
@@ -514,6 +507,8 @@ const api = {
   // picked label. Pending if dismissed.
   showCodeLinesMenu: (labels: string[], more: number, none: string): Promise<number> =>
     ipcRenderer.invoke("menus:code-lines", labels, more, none),
+  showQueueSortMenu: (sort: QueueSort, descending: boolean): Promise<QueueSort | boolean> =>
+    ipcRenderer.invoke("menus:queue-sort", sort, descending),
   // A workspace's context menu in L1; stays pending if dismissed.
   showWorkspaceMenu: (): Promise<"remove"> => ipcRenderer.invoke("menus:workspace"),
   // A view chip's context menu; pending if dismissed.
@@ -527,9 +522,6 @@ const api = {
   // A native sheet saying what went wrong, with OK.
   showError: (c: { message: string; detail: string }): Promise<void> =>
     ipcRenderer.invoke("dialogs:error", c),
-  // L1's project menu: the project to switch to, or null for Add Project. Pending if dismissed.
-  showProjectsMenu: (projects: { id: number; label: string }[]): Promise<number | null> =>
-    ipcRenderer.invoke("menus:projects", projects),
   onChanged: (callback: (change: Changed) => void) => {
     const listener = (_: unknown, change: Changed) => callback(change);
     ipcRenderer.on("changed", listener);

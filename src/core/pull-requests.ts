@@ -15,8 +15,8 @@ import { fence, isComment, quote } from "./thread-context.ts";
 import { gitHubRepo } from "./projects.ts";
 import { getWorkspaceRepo } from "./workspaces.ts";
 
-// ADR 0037: a workspace's PR on GitHub. Reading it mirrors its review threads into the workspace's entries; posting
-// sends picked threads back as one review. Nothing goes to GitHub without the user asking.
+// ADR 0037: a workspace's PR on GitHub. Reading it mirrors its review threads into the workspace's entries.
+// Nothing goes to GitHub without the user asking.
 
 export async function prOf(db: Db, workspaceId: number) {
   const w = await getWorkspaceRepo(db, workspaceId);
@@ -372,19 +372,14 @@ export function hunkRanges(diff: string): { old: [number, number][]; new: [numbe
   return ranges;
 }
 
-// A comment thread with something to post, as Submit Review lists it. github: on a thread on GitHub, where the
-// comments since go as replies, and a resolve or reopen made here. placement: how its comments go. "lines": a thread
-// on its lines, which are in the PR's diff. "reply": on its thread on GitHub. "conversation": comments in the PR's
+// Placement: "lines" on its lines, which are in the PR's diff. "reply": on its thread on GitHub. "conversation": comments in the PR's
 // conversation, since GitHub has nowhere on the diff for them (a view's text, lines outside the PR's diff, lines not
-// pushed or changed since), or since the thread is there already. null: nothing to say, only a resolve or reopen.
-export type PostableThread = {
+// pushed or changed since), or since the thread is there already.
+type PostableThread = {
   threadId: number;
-  path: string | null;
-  lines: string;
   body: string;
   github: boolean;
-  placement: "lines" | "reply" | "conversation" | null;
-  resolve: boolean | null; // true: resolve it on GitHub, false: reopen it, null: neither
+  placement: "lines" | "reply" | "conversation";
 };
 
 const linesOf = (e: Pick<ReviewEntry, "startLine" | "endLine">) =>
@@ -393,10 +388,10 @@ const linesOf = (e: Pick<ReviewEntry, "startLine" | "endLine">) =>
 export const inConversation = (e: Pick<ReviewEntry, "githubUrl">) =>
   !!e.githubUrl?.includes("#issuecomment-");
 // An entry that isn't on GitHub yet.
-export const unposted = (e: ReviewEntry) => !e.githubId && e.kind !== "comment";
+const unposted = (e: ReviewEntry) => !e.githubId && e.kind !== "comment";
 
 // Every comment thread with something to post: one of the workspace's not on GitHub yet (open), or one on GitHub with
-// comments or a resolve since. Agent threads aren't posted. Its lines are taken in what's
+// new comments since. Agent threads aren't posted. Its lines are taken in what's
 // on GitHub (ADR 0028), the PR's head.
 export async function listPostable(
   db: Db,
@@ -406,16 +401,6 @@ export async function listPostable(
 ): Promise<PostableThread[]> {
   if (!mergeBase || !head) throw new Error("Open the workspace first");
   const entries = await listEntries(db, workspaceId, mergeBase, mergeBase, head);
-  const resolvedThere = new Map(
-    (
-      await db
-        .selectFrom("entries")
-        .select(["id", "github_resolved as resolved"])
-        .where("workspace_id", "=", workspaceId)
-        .where("github_thread_id", "is not", null)
-        .execute()
-    ).map((r) => [r.id, r.resolved === 1]),
-  );
   const hunks = new Map<string, ReturnType<typeof hunkRanges>>();
   const inDiff = async (e: ReviewEntry) => {
     if (!hunks.has(e.path!))
@@ -436,49 +421,27 @@ export async function listPostable(
     // A comment posted at once is on GitHub before the next read finds its thread.
     const github = !!root.githubThreadId || !!root.githubId;
     const fresh = (github ? replies : [root, ...replies]).filter(unposted);
-    const resolve =
-      root.githubThreadId && !!root.resolvedAt !== resolvedThere.get(root.id)
-        ? !!root.resolvedAt
-        : null;
     if (!isComment(root) || (!github && root.resolvedAt)) continue;
-    if (!fresh.length && resolve === null) continue;
+    if (!fresh.length) continue;
     const onLines = root.section == null && root.shown && (await inDiff(root));
     out.push({
       threadId: root.id,
-      path: root.path,
-      lines: root.section != null ? `§ ${root.section + 1}` : linesOf(root),
       body: root.body,
       github,
       placement: match({
         github,
-        fresh: fresh.length > 0,
         onLines,
         conversation: inConversation(root),
       })
         .returnType<PostableThread["placement"]>()
-        .with({ github: true, fresh: true, conversation: true }, () => "conversation")
-        .with({ github: true, fresh: true }, () => "reply")
-        .with({ github: true }, () => null)
+        .with({ github: true, conversation: true }, () => "conversation")
+        .with({ github: true }, () => "reply")
         .with({ onLines: true }, () => "lines")
         .otherwise(() => "conversation"),
-      resolve,
     });
   }
   return out;
 }
-
-export type ReviewEvent = "COMMENT" | "APPROVE" | "REQUEST_CHANGES";
-// threads: the picked ones, by their first entries.
-// addToPending: the user agreed to add to their review in progress on GitHub, and submit it.
-export type ReviewPost = {
-  threads: number[];
-  event: ReviewEvent;
-  body: string;
-  addToPending?: boolean;
-};
-// What posting comes to: done; or, for Submit Review, a review of the user's in progress on GitHub (with how many
-// comments) that it would add to, so it asks first.
-export type Posting = { status: "ok" } | { status: "pending"; comments: number } | GitHubProblem;
 
 type Posted = { id: string; url: string };
 
@@ -521,13 +484,14 @@ async function prNode(w: { owner: string; name: string; prNumber: number }) {
       pullRequest: {
         id: string;
         headRefOid: string;
-        reviews: { nodes: { id: string; comments: { totalCount: number } }[] };
+        state: string;
+        reviews: { nodes: { id: string }[] };
       };
     };
   }>(
     `query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) {
-      pullRequest(number: $number) { id headRefOid
-        reviews(states: PENDING, first: 1) { nodes { id comments { totalCount } } } } } }`,
+      pullRequest(number: $number) { id headRefOid state
+        reviews(states: PENDING, first: 1) { nodes { id } } } } }`,
     { owner: w.owner, name: w.name, number: w.prNumber },
   );
 }
@@ -560,139 +524,31 @@ async function inTheConversation(
   return { status: "ok" };
 }
 
-// Posts the picked threads' comments as the user wrote them, in one review of the PR's head as last opened, then
-// submits it with event and body: a new thread whose lines are in the PR's diff becomes a thread there, its first
-// comment on the lines and the others replies; on a thread already on GitHub each comment is a reply; the rest go as
-// linked comments in the PR's conversation, as posting at once does. Then the resolves and reopens made here. Each
-// comment posted records its GitHub comment, and a new thread its GitHub thread, so the thread here is that one:
-// edited, deleted and replied to in both. What got posted is recorded as it goes, so a failure halfway posts nothing
-// twice. A review of the user's in progress on GitHub is added to only with addToPending: without, it comes back as
-// pending, for Submit Review to ask.
-export const postReview = (db: Db, workspaceId: number, post: ReviewPost) =>
-  oneAtATime(workspaceId, () => review(db, workspaceId, post));
-async function review(db: Db, workspaceId: number, post: ReviewPost): Promise<Posting> {
-  const w = await prOf(db, workspaceId);
-  const [mergeBase, head] = [currentMergeBase(workspaceId), currentHead(workspaceId)];
-  if (!mergeBase || !head) return { status: "error", message: "Open the workspace first" };
-  const picked = new Set(post.threads);
-  const listed = (await listPostable(db, workspaceId)).filter((t) => picked.has(t.threadId));
-  const entries = await listEntries(db, workspaceId, mergeBase, mergeBase, head);
-  const rootOf = (t: PostableThread) => entries.find((e) => e.id === t.threadId)!;
-  // A thread's comments not on GitHub yet, in order.
-  const commentsOf = (t: PostableThread) =>
-    [rootOf(t), ...entries.filter((e) => e.parentId === t.threadId)].filter(
-      (e) => e.kind === "note" && unposted(e),
-    );
-  const saying = (placement: PostableThread["placement"]) =>
-    listed.filter((t) => t.placement === placement && commentsOf(t).length);
-  if (saying("reply").some((t) => !rootOf(t).githubThreadId))
-    return {
-      status: "error",
-      message: "A thread posted a moment ago isn't read back from GitHub yet; try again",
-    };
-  const record = (id: number, c: Posted, threadId?: string) =>
-    db
-      .updateTable("entries")
-      .set({
-        github_id: c.id,
-        github_url: c.url,
-        ...(threadId && { github_thread_id: threadId, github_resolved: 0 }),
-      })
-      .where("id", "=", id)
-      .execute();
-  const found = await prNode(w);
-  if (found.status !== "ok") return found;
-  const pr = found.data.repository.pullRequest;
-  // Pending reviews are only seen by their author: one there is the user's, started on GitHub or left by a post that
-  // failed. It's added to only once the user said so.
-  const pending = pr.reviews.nodes[0] ?? null;
-  if (pending && !post.addToPending)
-    return { status: "pending", comments: pending.comments.totalCount };
-  let reviewId = pending?.id ?? null;
-  const body = post.body.trim();
-  const reviewing =
-    saying("lines").length > 0 ||
-    saying("reply").length > 0 ||
-    !!reviewId ||
-    !!body ||
-    post.event !== "COMMENT";
-  if (!reviewing && listed.every((t) => t.resolve === null) && !saying("conversation").length)
-    return { status: "error", message: "Nothing to post" };
-  // Off the PR's diff: linked comments in its conversation, as posting at once does.
-  for (const t of saying("conversation")) {
-    const root = rootOf(t);
-    const link = await permalinkOf(db, w, root, mergeBase, pr.headRefOid);
-    const said = await inTheConversation(db, pr.id, root, commentsOf(t), header(root, link));
-    if (said.status !== "ok") return said;
-  }
-  if (reviewing) {
-    if (!reviewId) {
-      const made = await githubGraphql<{
-        addPullRequestReview: { pullRequestReview: { id: string } };
-      }>(
-        `mutation($pr: ID!, $commit: GitObjectID!) { addPullRequestReview(input: {pullRequestId: $pr, commitOID: $commit}) {
-          pullRequestReview { id } } }`,
-        { pr: pr.id, commit: head },
-      );
-      if (made.status !== "ok") return made;
-      reviewId = made.data.addPullRequestReview.pullRequestReview.id;
-    }
-    // A comment on a thread on GitHub, in this review.
-    const reply = (threadId: string, body: string) =>
-      githubGraphql<{ addPullRequestReviewThreadReply: { comment: Posted } }>(
-        `mutation($review: ID!, $thread: ID!, $body: String!) { addPullRequestReviewThreadReply(input: {
-          pullRequestReviewId: $review, pullRequestReviewThreadId: $thread, body: $body }) { comment { id url } } }`,
-        { review: reviewId, thread: threadId, body },
-      );
-    for (const t of saying("lines")) {
-      const root = rootOf(t);
-      const side = root.side === "old" ? "LEFT" : "RIGHT";
-      const [first, ...rest] = commentsOf(t);
-      const made = await githubGraphql<{
-        addPullRequestReviewThread: { thread: { id: string; comments: { nodes: Posted[] } } };
-      }>(
-        `mutation($input: AddPullRequestReviewThreadInput!) { addPullRequestReviewThread(input: $input) {
-          thread { id comments(first: 1) { nodes { id url } } } } }`,
-        {
-          input: {
-            pullRequestReviewId: reviewId,
-            path: root.path,
-            body: first.body,
-            subjectType: "LINE",
-            line: root.endLine,
-            side,
-            ...(root.startLine !== root.endLine && { startLine: root.startLine, startSide: side }),
-          },
-        },
-      );
-      if (made.status !== "ok") return made;
-      const thread = made.data.addPullRequestReviewThread.thread;
-      await record(first.id, thread.comments.nodes[0], thread.id);
-      for (const e of rest) {
-        const replied = await reply(thread.id, e.body);
-        if (replied.status !== "ok") return replied;
-        await record(e.id, replied.data.addPullRequestReviewThreadReply.comment);
-      }
-    }
-    for (const t of saying("reply"))
-      for (const e of commentsOf(t)) {
-        const replied = await reply(rootOf(t).githubThreadId!, e.body);
-        if (replied.status !== "ok") return replied;
-        await record(e.id, replied.data.addPullRequestReviewThreadReply.comment);
-      }
-    const submitted = await githubGraphql(
-      `mutation($review: ID!, $event: PullRequestReviewEvent!, $body: String) { submitPullRequestReview(input: {
-        pullRequestReviewId: $review, event: $event, body: $body }) { pullRequestReview { id } } }`,
-      { review: reviewId, event: post.event, body: body || null },
-    );
-    if (submitted.status !== "ok") return submitted;
-  }
-  for (const t of listed) {
-    if (t.resolve === null) continue;
-    const done = await resolveOnGitHub(db, rootOf(t), t.resolve);
-    if (done.status !== "ok") return done;
-  }
-  return { status: "ok" };
+export function approvePullRequest(db: Db, workspaceId: number, id: string, head: string) {
+  return oneAtATime<{ status: "ok" } | GitHubProblem>(workspaceId, async () => {
+    const w = await prOf(db, workspaceId);
+    const found = await prNode(w);
+    if (found.status !== "ok") return found;
+    const pr = found.data.repository.pullRequest;
+    if (
+      pr?.id !== id ||
+      pr.state !== "OPEN" ||
+      pr.headRefOid !== head ||
+      currentHead(workspaceId) !== head
+    )
+      return { status: "error", message: "PR changed. Update from Remote and review it again." };
+    if (pr.reviews.nodes.length)
+      return { status: "error", message: "Finish or discard your pending review on GitHub first." };
+    // Create a separate approval pinned to the reviewed commit, never submit a pending review.
+    const result = await githubRequest("POST /repos/{owner}/{repo}/pulls/{pull_number}/reviews", {
+      owner: w.owner,
+      repo: w.name,
+      pull_number: w.prNumber,
+      commit_id: head,
+      event: "APPROVE",
+    });
+    return result.status === "ok" ? { status: "ok" } : result;
+  });
 }
 
 // A thread resolved or reopened on GitHub as it is here, recorded as what GitHub has.
@@ -750,7 +606,7 @@ async function comment(
     return {
       status: "error",
       message:
-        "You have a review in progress on this PR on GitHub. Finish or discard it there first, or post this with Submit Review",
+        "You have a review in progress on this PR on GitHub. Finish or discard it there first",
     };
   type Comment = { id: number; node_id: string; html_url: string };
   const record = (id: number, c: Comment) =>
@@ -809,15 +665,13 @@ async function comment(
       const link = await permalinkOf(db, w, root, mergeBase, headRefOid);
       return inTheConversation(db, prId, root, comments, header(root, link));
     })
-    .with(null, async () => ({ status: "ok" }))
     .exhaustive();
 }
 
-// What the PR panel changes on GitHub, each at the user's click: the description, a comment on the PR, assigning
+// What the PR panel changes on GitHub, each at the user's click: the description, assigning
 // themselves, ready for review, merging.
 export type PullRequestChange =
   | { kind: "body"; body: string }
-  | { kind: "comment"; body: string }
   | { kind: "assign"; on: boolean }
   | { kind: "ready" }
   | { kind: "merge"; method: MergeMethod };
@@ -832,10 +686,6 @@ export function changePullRequest(
     .returnType<[string, Record<string, unknown>]>()
     .with({ kind: "body" }, (c) => [
       `mutation($pr: ID!, $body: String!) { updatePullRequest(input: {pullRequestId: $pr, body: $body}) { clientMutationId } }`,
-      { pr: pr.id, body: c.body },
-    ])
-    .with({ kind: "comment" }, (c) => [
-      `mutation($pr: ID!, $body: String!) { addComment(input: {subjectId: $pr, body: $body}) { clientMutationId } }`,
       { pr: pr.id, body: c.body },
     ])
     .with({ kind: "assign" }, (c) => [

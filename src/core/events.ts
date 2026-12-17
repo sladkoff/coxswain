@@ -20,7 +20,7 @@ export type CoreEvent =
         | "opened"
         | "guide-state";
     }
-  | { what: "projects" | "workspaces" | "settings" | "commands" };
+  | { what: "projects" | "workspaces" | "settings" | "commands" | "queue-status" };
 
 const listeners = new Set<(e: CoreEvent) => void>();
 export function onEvent(listener: (e: CoreEvent) => void) {

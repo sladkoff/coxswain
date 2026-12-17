@@ -118,7 +118,7 @@ test("review threads mirror into entries, and what's new here is postable", asyn
     ["Spelled out?"],
   );
 
-  // A reply here, and a resolve here: postable. A new thread on lines in the diff, and one outside it (a file comment).
+  // A reply here: postable. A new thread on lines in the diff, and one outside it (a file comment).
   await addNote(db, { workspaceId: 1, body: "Yes, on purpose", parentId: root.id });
   await db.updateTable("entries").set({ resolved_at: "now" }).where("id", "=", root.id).execute();
   const anchor = { path: "f.txt", side: "new" as const, base: mergeBase, head };
@@ -141,12 +141,12 @@ test("review threads mirror into entries, and what's new here is postable", asyn
   });
   const postable = await listPostable(db, 1, mergeBase, head);
   assert.deepEqual(
-    postable.map((p) => [p.body, p.github, p.resolve, p.placement]),
+    postable.map((p) => [p.body, p.github, p.placement]),
     [
-      ["Why two?", true, true, "reply"],
-      ["Near it", false, null, "lines"],
-      ["Far away", false, null, "conversation"],
-      ["Not pushed", false, null, "conversation"],
+      ["Why two?", true, "reply"],
+      ["Near it", false, "lines"],
+      ["Far away", false, "conversation"],
+      ["Not pushed", false, "conversation"],
     ],
   );
 
@@ -172,7 +172,7 @@ test("review threads mirror into entries, and what's new here is postable", asyn
     ["Yes, on purpose"],
   );
 
-  // A comment thread posted from here, as postReview records it, is the thread on GitHub: replies by others land in
+  // A comment thread posted from here, as postComment records it, is the thread on GitHub: replies by others land in
   // it, and an edit there is taken over; a thread of the agent's isn't postable.
   const near = entries.find((e) => e.body === "Near it")!;
   await db
@@ -200,7 +200,7 @@ test("review threads mirror into entries, and what's new here is postable", asyn
   await db.updateTable("entries").set({ github_id: "C20" }).where("id", "=", far.id).execute();
   await addNote(db, { workspaceId: 1, body: "And here", parentId: far.id });
   const farPost = (await listPostable(db, 1, mergeBase, head)).find((p) => p.threadId === far.id)!;
-  assert.deepEqual([farPost.github, farPost.placement, farPost.resolve], [true, "reply", null]);
+  assert.deepEqual([farPost.github, farPost.placement], [true, "reply"]);
   await syncThreads(
     db,
     1,
@@ -240,7 +240,7 @@ test("review threads mirror into entries, and what's new here is postable", asyn
   const convPost = (await listPostable(db, 1, mergeBase, head)).find(
     (p) => p.threadId === conv.id,
   )!;
-  assert.deepEqual([convPost.placement, convPost.resolve], ["conversation", null]);
+  assert.deepEqual([convPost.placement], ["conversation"]);
   // An edit on GitHub is taken over, the user's text after coxswain's header; a deletion only from a complete read,
   // and not of a thread holding an unposted note.
   assert.equal(textOf(withHeader("`f.txt`, line 18:", "Hi")), "Hi");

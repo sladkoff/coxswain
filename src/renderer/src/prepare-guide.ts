@@ -1,8 +1,8 @@
 import type { CanvasSearch } from "./router";
 import { core, queryClient } from "./queries.ts";
 
-// Prepare the destination's pinned Guide before replacing the current canvas. No live-worktree/network wait:
-// a workspace without a saved Guide still navigates normally to its first-load state.
+// Start the first cards as soon as the pinned file list arrives. The canvas loads entries and
+// review state concurrently, and owns errors and retries for these shared queries.
 export async function prepareGuide(workspaceId: number, destination: CanvasSearch) {
   if (
     destination.view === "diffs" ||
@@ -15,14 +15,9 @@ export async function prepareGuide(workspaceId: number, destination: CanvasSearc
     return;
   const guide = (await queryClient.fetchQuery(core("listViews", workspaceId)))[0];
   if (!guide) return;
-  const opened = queryClient.getQueryData(core("openWorktree", workspaceId).queryKey);
-  const mergeBase = opened?.status === "ok" ? opened.mergeBase : guide.base;
-  const [changed] = await Promise.all([
-    queryClient.fetchQuery(core("listChangedFiles", workspaceId, guide.base, guide.head)),
-    queryClient.fetchQuery(core("listEntries", workspaceId, mergeBase, guide.base, guide.head)),
-    queryClient.fetchQuery(core("listReviewed", workspaceId, guide.base, guide.head)),
-    queryClient.fetchQuery(core("listReviewed", workspaceId, guide.base, guide.head, "file")),
-  ]);
+  const changed = await queryClient.fetchQuery(
+    core("listChangedFiles", workspaceId, guide.base, guide.head),
+  );
   if (changed.status !== "ok") return;
   const files = new Map(changed.files.map((file) => [file.path, file]));
   const first = guide.sections

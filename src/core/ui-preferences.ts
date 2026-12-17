@@ -4,7 +4,11 @@ import { defaultUiPreferences, type UiPreferences } from "../shared/ui-preferenc
 
 export async function getUiPreferences(db: Db): Promise<UiPreferences> {
   const rows = await db.selectFrom("settings").selectAll().where("key", "like", "ui:%").execute();
-  const saved = Object.fromEntries(rows.map((row) => [row.key.slice(3), JSON.parse(row.value)]));
+  const saved = Object.fromEntries(
+    rows
+      .filter((row) => Object.hasOwn(defaultUiPreferences, row.key.slice(3)))
+      .map((row) => [row.key.slice(3), JSON.parse(row.value)]),
+  );
   return { ...defaultUiPreferences, ...saved };
 }
 

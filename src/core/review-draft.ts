@@ -2,29 +2,9 @@ import { getDefaultPrompts } from "./prompt-settings.ts";
 import { match, P } from "ts-pattern";
 import type { Db } from "./db";
 import { emit } from "./events.ts";
-import { columns, liveEntries, type ReviewEntry, type Row } from "./entries.ts";
-import { listPostable, type PostableThread, unposted } from "./pull-requests.ts";
+import { columns, type ReviewEntry, type Row } from "./entries.ts";
 import { startJob } from "./jobs.ts";
-import { nothingToSay, reviewRoots, summaryInstructions, summaryPrompt } from "./thread-context.ts";
-import { getWorkspaceRepo } from "./workspaces.ts";
-
-// Submit Review's draft (ADR 0037): the comment threads a review takes, for the user to pick from before they go to the
-// agent, the clipboard or GitHub. Comments go as the user wrote them.
-
-// A comment thread in the draft. entries: how many it has. comments: the user's not on GitHub yet, which Post to
-// GitHub posts as they are. toAgent: Send to Agent and Copy as Prompt take it (open). post: what Post to GitHub does
-// with it, null if nothing (no PR, or all of it is on GitHub already).
-export type DraftThread = {
-  threadId: number;
-  path: string | null;
-  lines: string;
-  body: string;
-  entries: number;
-  comments: Pick<ReviewEntry, "id" | "body">[];
-  toAgent: boolean;
-  post: Pick<PostableThread, "placement" | "resolve"> | null;
-};
-
+import { nothingToSay, summaryInstructions, summaryPrompt } from "./thread-context.ts";
 const linesOf = (e: ReviewEntry) =>
   match(e)
     .with({ section: P.number.select() }, (section) => `§ ${section + 1}`)
@@ -33,30 +13,6 @@ const linesOf = (e: ReviewEntry) =>
       () => `${e.startLine}`,
     )
     .otherwise(() => `${e.startLine}–${e.endLine}`);
-
-export async function draftReview(db: Db, workspaceId: number): Promise<DraftThread[]> {
-  const entries = await liveEntries(db, workspaceId);
-  const hasPr = (await getWorkspaceRepo(db, workspaceId)).prNumber !== null;
-  const postable = new Map(
-    (hasPr ? await listPostable(db, workspaceId) : []).map((p) => [p.threadId, p]),
-  );
-  const toAgent = new Set(reviewRoots(entries).map((e) => e.id));
-  return entries
-    .filter((e) => toAgent.has(e.id) || postable.has(e.id))
-    .map((root) => {
-      const thread = [root, ...entries.filter((e) => e.parentId === root.id)];
-      return {
-        threadId: root.id,
-        path: root.path,
-        lines: linesOf(root),
-        body: root.body,
-        entries: thread.length,
-        comments: thread.filter((e) => e.kind === "note" && unposted(e)),
-        toAgent: toAgent.has(root.id),
-        post: postable.get(root.id) ?? null,
-      };
-    });
-}
 
 // An agent thread's Summarize as Comment: the comment it comes to, from the summary model, for the user to edit. A job
 // (ADR 0038) of one item, so it is tracked and retried; the user waits on it.

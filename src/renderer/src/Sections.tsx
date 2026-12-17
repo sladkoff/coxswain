@@ -13,7 +13,7 @@ import type { GuideOptions } from "../../preload";
 import type { ChangedFile } from "../../core/git";
 import { count } from "./format";
 import { Button } from "./components/button";
-import { cn, muted } from "./components/styles";
+import { cn, muted, sidebarMeta, sidebarTitle } from "./components/styles";
 import { Prose } from "./components/text";
 
 // A guide's section order matches its canvas anchors, including ungrouped files.
@@ -33,7 +33,6 @@ export function Sections(props: {
   onOpenFile: (path: string) => void;
   onFileReviewedChange: (file: Opened, on: boolean) => void;
   onViewThread: (id: number) => void;
-  notice?: string | null;
   onPick: (index: number) => void;
   onReviewedChange: (index: number, on: boolean) => void;
 }) {
@@ -184,12 +183,9 @@ export function Sections(props: {
       aria-label="Guide sections, files and threads"
       className="guide-navigation min-h-0 flex-1 overflow-y-auto py-2 pr-4 pl-2 text-xs [scrollbar-gutter:stable]"
     >
-      {props.notice && (
-        <div role="status" className={cn("p-2", muted)}>
-          {props.notice}
-        </div>
+      {props.sections?.length === 0 && (
+        <div className={cn("p-4 text-center", muted)}>No guide sections</div>
       )}
-      {!sections.length && <div className={cn("p-4 text-center", muted)}>No guide sections</div>}
       {sections.map((section, index) => {
         const reviewed = section.files.filter(props.isReviewed).length;
         const partial = reviewed > 0 && reviewed < section.files.length;
@@ -211,11 +207,11 @@ export function Sections(props: {
                   {String(index + 1).padStart(2, "0")}
                 </span>
                 <span className="flex min-w-0 flex-1 flex-col gap-0 leading-relaxed">
-                  <span className="text-[13px] leading-5 font-semibold">
+                  <span className={sidebarTitle}>
                     <Prose inline>{section.title ?? "Not in the guide"}</Prose>
                   </span>
                   {section.files.length > 0 ? (
-                    <span className={cn("flex items-center gap-2 text-[11px] opacity-80", muted)}>
+                    <span className={cn("flex items-center gap-2", sidebarMeta)}>
                       <span>{count(section.files.length, "file")}</span>
                       <span className="text-[var(--sidebar-added-light)] dark:text-green-400">
                         +
@@ -233,7 +229,7 @@ export function Sections(props: {
                       </span>
                     </span>
                   ) : (
-                    <span className={cn("text-[11px] opacity-80", muted)}>No files</span>
+                    <span className={sidebarMeta}>No files</span>
                   )}
                 </span>
               </Button>

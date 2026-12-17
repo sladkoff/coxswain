@@ -45,6 +45,8 @@ clones go (`~/coxswain/repos/<owner>/<name>/`) and that git runs with the user's
 8. **Agents work in the workspace's worktree.** Review sessions inspect it and write review artifacts (ADR 0018). Implementation runs through explicitly requested
    external connections (ADR 0045); the core can update a clean checkout from its remote as described above.
 
+9. **Closing removes the dedicated worktree before deleting local history.** Serialize opens and closes per workspace so an in-flight fetch cannot bring a deleted worktree back. Use `git worktree remove` without force only for a registered, unshared linked worktree under `~/coxswain/worktrees`. A failed removal keeps the workspace record. The project checkout and Git branches remain.
+
 ## Alternatives considered
 
 - **Reuse an existing local clone.** Saves a download and matches the user's own setup. Rejected for
@@ -63,4 +65,4 @@ clones go (`~/coxswain/repos/<owner>/<name>/`) and that git runs with the user's
 - Fork PRs need a remote for the fork and depend on the author allowing edits from maintainers.
 - An agent can rewrite any file in the worktree, uncommitted. Git shows what it did, but there is no
   undo in coxswain yet.
-- Worktrees and clones must be removed when workspaces and projects are, which isn't built yet.
+- Removing a project does not clean up its clone.

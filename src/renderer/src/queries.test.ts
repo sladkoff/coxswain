@@ -61,22 +61,32 @@ test("a delayed IPC read cannot erase streamed text, permission or turn completi
   assert.deepEqual(queryClient.getQueryData(query.queryKey), done);
 });
 
-test("a change makes stale what it affects: in its workspace, but for the unscoped; everywhere, outside one", async () => {
+test("a workspace change refreshes only its repository batch; settings changes apply everywhere", async () => {
   const seed = (key: unknown[]) => queryClient.setQueryData(key, {});
   const stale = (key: unknown[]) => queryClient.getQueryState(key)?.isInvalidated ?? false;
   const keys = {
     here: ["openWorktree", 1],
     there: ["openWorktree", 2],
-    titles: ["listPullRequestTitles", "owner", "name", [7]],
     entries: ["listEntries", 1],
     guideSettings: ["getGuideSettings"],
     picks: ["listAgentPicks", 2, "claude"],
   };
   Object.values(keys).forEach(seed);
+  const batch = (repo: string, ids: number[]) => {
+    const queryKey = ["listPullRequestTitles", "owner", repo, [7]];
+    queryClient
+      .getQueryCache()
+      .build(queryClient, { queryKey, meta: { workspaceIds: new Set(ids) } });
+    seed(queryKey);
+    return queryKey;
+  };
+  const here = batch("app", [3, 1]);
+  const there = batch("desktop", [2]);
   await changed({ workspaceId: 1, what: "github" });
   assert.equal(stale(keys.here), true);
   assert.equal(stale(keys.there), false);
-  assert.equal(stale(keys.titles), true);
+  assert.equal(stale(here), true);
+  assert.equal(stale(there), false);
   assert.equal(stale(keys.entries), true);
   await changed({ what: "settings" });
   assert.equal(stale(keys.guideSettings), true);
@@ -124,9 +134,6 @@ test("Guide switching prepares pinned content without waiting for GitHub and reu
     core("listChangedFiles", id, "base", "head").queryKey,
     (): ChangedFileList => changed,
   );
-  queryClient.setQueryData(core("listEntries", id, "base", "base", "head").queryKey, []);
-  queryClient.setQueryData(core("listReviewed", id, "base", "head").queryKey, []);
-  queryClient.setQueryData(core("listReviewed", id, "base", "head", "file").queryKey, []);
   let reads = 0;
   window.coxswain.readFileAt = async () => {
     reads++;

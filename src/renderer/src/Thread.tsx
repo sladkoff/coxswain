@@ -15,7 +15,7 @@ import {
 } from "./components/icons";
 import { cn, divider, muted } from "./components/styles";
 import { ErrorText, Prose } from "./components/text";
-import { ago, isComment, shortDateTime } from "./format";
+import { ago, count, isComment, shortDateTime } from "./format";
 import { core, queryClient } from "./queries";
 import type { Ask, Turn } from "./Viewer";
 
@@ -76,7 +76,7 @@ type ComposerProps = {
   reply?: boolean;
   comment?: boolean;
   // With a PR, a comment (a new comment thread, or a reply in one) has a Post to GitHub checkbox: on, it's posted at
-  // once; off, it waits for Submit Review. One global preference, like the toggle.
+  // once; off, it stays local. One global preference, like the toggle.
   canPost?: boolean;
   onSend: (body: string, toAgent: boolean, post: boolean) => void;
   onCancel?: () => void;
@@ -133,7 +133,7 @@ function Composer(props: ComposerProps) {
         {postable && (
           <label
             className={cn("mr-auto flex items-center gap-1.5 text-xs", muted)}
-            title="On: the comment goes to the PR at once. Off: it waits here for Submit Review"
+            title="On: the comment goes to the PR at once. Off: it stays local"
           >
             <input
               type="checkbox"
@@ -155,7 +155,7 @@ function Composer(props: ComposerProps) {
                 icon: <MessageSquareIcon />,
                 title: props.reply
                   ? "A note in the thread, for the agent to see with your next question"
-                  : "A comment thread: Submit Review posts its comments to GitHub as you wrote them",
+                  : "A comment thread: use Post to GitHub to share it with the author",
               },
               {
                 value: true,
@@ -163,7 +163,7 @@ function Composer(props: ComposerProps) {
                 icon: <SendIcon />,
                 title: props.reply
                   ? "Send to the agent, who answers in the thread"
-                  : "An agent thread, to explore or change the code with the agent; it stays out of the review",
+                  : "An agent thread, to explore or change the code with the agent",
               },
             ]}
           />
@@ -250,6 +250,18 @@ export function ThreadBox({
   const [writing, setWriting] = useState(false);
   const lastOwn = [root, ...replies].findLast((e) => e.kind === "note" || e.kind === "question");
   const posted = [root, ...replies].some((e) => e.kind === "note" && e.githubId);
+  const localNotes = [root, ...replies].filter((e) => e.kind === "note" && !e.githubId);
+  const [posting, setPosting] = useState(false);
+  const publish = async () => {
+    setPosting(true);
+    try {
+      const result = await window.coxswain.postComment(root.workspaceId, root.id);
+      if (result.status !== "ok")
+        throw new Error(result.status === "error" ? result.message : "Sign in to GitHub with gh.");
+    } finally {
+      setPosting(false);
+    }
+  };
   const others = [root, ...replies].some((e) => e.kind === "comment");
   const firstUser =
     [root, ...replies].find((e) => e.kind === "note" || e.kind === "question") ?? root;
@@ -294,7 +306,7 @@ export function ThreadBox({
       variant="ghost"
       title={
         (root.resolvedAt ? "Resolved: click to reopen" : "Resolve: mark the thread done") +
-        (root.githubThreadId ? (postNow ? " · On GitHub too" : " · Here until Submit Review") : "")
+        (root.githubThreadId ? (postNow ? " · On GitHub too" : " · Local only") : "")
       }
       aria-label={root.resolvedAt ? "Reopen thread" : "Resolve thread"}
       disabled={running}
@@ -402,8 +414,7 @@ export function ThreadBox({
           {typeof summary === "string" && (summary !== "" || writing) && (
             <div className={cn("flex flex-col gap-2 border-t pt-2", divider)}>
               <span className={cn("text-xs", muted)}>
-                A new comment on {root.section != null ? "this passage" : "these lines"}, for the
-                review
+                A new comment on {root.section != null ? "this passage" : "these lines"}
               </span>
               <EditBox
                 body={summary}
@@ -414,6 +425,15 @@ export function ThreadBox({
                 onCancel={() => setSummary(false)}
               />
             </div>
+          )}
+          {canPost && !agent && !root.resolvedAt && localNotes.length > 0 && (
+            <Button
+              className="self-end text-xs"
+              disabled={posting}
+              onClick={() => void failing(publish())}
+            >
+              {posting ? "Posting…" : `Post ${count(localNotes.length, "local comment")} to GitHub`}
+            </Button>
           )}
           {running ? (
             <Button
@@ -445,7 +465,7 @@ export function ThreadBox({
 }
 
 // A note, or with toAgent a question for the agent pane's session; its answer goes in the thread. post: the note is
-// posted to GitHub at once; if that fails it stays here, for Submit Review, and a sheet says why.
+// posted to GitHub at once; if that fails it stays here and a sheet says why.
 export async function postEntry(e: NewEntry, toAgent: boolean, onAsk: Ask, post = false) {
   if (toAgent) return onAsk(e);
   const note = await window.coxswain.addNote(e);
@@ -456,7 +476,7 @@ export async function postEntry(e: NewEntry, toAgent: boolean, onAsk: Ask, post 
   if (r.status !== "ok")
     await window.coxswain.showError({
       message: "The comment wasn't posted to GitHub",
-      detail: `${r.status === "error" ? r.message : "Sign in to GitHub with gh."} It's kept here; Submit Review can post it.`,
+      detail: `${r.status === "error" ? r.message : "Sign in to GitHub with gh."} It's kept here locally.`,
     });
 }
 
@@ -500,7 +520,7 @@ export function EntryThread(props: {
         const r = await window.coxswain.postComment(workspaceId, id);
         if (r.status !== "ok")
           throw new Error(
-            `Saved, but not posted: ${r.status === "error" ? r.message : "sign in to GitHub with gh"}. Submit Review can post it.`,
+            `Saved, but not posted: ${r.status === "error" ? r.message : "sign in to GitHub with gh"}.`,
           );
       }}
     />

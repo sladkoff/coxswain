@@ -36,7 +36,7 @@ export function parseResolutions(value: unknown, candidates: ResolutionCandidate
   });
 }
 
-// Automatic assessments are local review state; Submit Review owns their publication to GitHub.
+// Automatic assessments are local review state only.
 export async function applyResolutions(
   db: Db,
   workspaceId: number,

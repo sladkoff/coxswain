@@ -12,7 +12,7 @@ import { createGuideReadingPosition } from "./guide-reading-position";
 import { orderChanges } from "./changes-order";
 import { Virtualizer } from "@pierre/diffs/react";
 import { match, P } from "ts-pattern";
-import { useQuery } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import { useLocation, useNavigate, useRouter, useSearch } from "@tanstack/react-router";
 import {
   type UIEvent,
@@ -38,7 +38,6 @@ import { HistoryBar, type HistoryTab, PaneBar, type PaneTab } from "./CanvasBar"
 import { type Action, CommandPalette } from "./CommandPalette";
 import { Commits, Turns } from "./Commits";
 import { Button } from "./components/button";
-import { NativeToolbar, useNativeOcclusion } from "./components/NativeToolbar";
 import { TextArea } from "./components/field";
 import {
   cancelScrollRestore,
@@ -65,7 +64,7 @@ import { codeThemeOptions } from "../../shared/code-themes";
 import { Sections } from "./Sections";
 import { NewWorkspace } from "./NewWorkspace";
 import { Onboarding } from "./Onboarding";
-import { Projects } from "./Projects";
+import { ProjectBrowser, Projects } from "./Projects";
 import {
   defaultViewId,
   reviewFileLocation,
@@ -74,9 +73,8 @@ import {
 } from "./canvas-state";
 import { core, markReviewed as mark, queryClient } from "./queries";
 import { Settings } from "./Settings";
-import { isComment, projectLabel, workspaceLabel, threadAuthor } from "./format";
+import { projectLabel, workspaceLabel, threadAuthor } from "./format";
 import { Setup } from "./Setup";
-import { SubmitReviewDialog } from "./SubmitReview";
 import { usePullRequest } from "./usePullRequest";
 import { SpinnerIcon } from "./components/icons";
 import { ProseThreads } from "./ProseThreads";
@@ -84,7 +82,10 @@ import { PullRequestPanel } from "./PullRequest";
 import { ViewProse, ViewSectionHeader } from "./ViewSection";
 import { GuideExplanation } from "./components/GuideExplanation";
 import { openedPath, type Opened, type Turn, Viewer } from "./Viewer";
-import { WorkspaceTabs } from "./WorkspaceTabs";
+import { WorkspaceBar } from "./WorkspaceBar";
+import { PrQueue } from "./PrQueue";
+import { queueRows } from "./pr-queue";
+import { useQueuePulls } from "./useQueuePulls";
 import { FileTabs } from "./FileTabs";
 import { closeEditorFile, fileTabsOf, openEditorFile } from "./file-tabs";
 
@@ -116,10 +117,16 @@ export function App() {
 
   const setup = useQuery(core("checkSetup"));
   const projects = useQuery(core("listProjects")).data;
-  const current = projects?.[0]; // listed most recently opened first
-  const selectProject = async (id: number) => {
-    await window.coxswain.openProject(id);
+  const projectLists = useQueries({
+    queries: (projects ?? []).map((p) => core("listWorkspaces", p.id)),
+  });
+  const allWorkspaces = projectLists.flatMap((q) => q.data ?? []).sort((a, b) => a.id - b.id);
+  const targetProject = allWorkspaces.find((w) => w.id === search.ws)?.projectId ?? search.project;
+  const current = projects?.find((p) => p.id === targetProject) ?? projects?.[0];
+  const selectProject = (id: number) => {
+    tabRequest.current++;
     close();
+    return navigate({ to: "/", search: { project: id } });
   };
 
   const preference = useUiPreferences();
@@ -145,9 +152,6 @@ export function App() {
   useEffect(() => {
     if (agentsOpen) activateFindPane("chat");
   }, [agentsOpen]);
-  const [submittingReview, setSubmittingReview] = useState(false);
-  const [reviewNotice, setReviewNotice] = useState<string | null>(null);
-  const [sendingReview, setSendingReview] = useState(false);
 
   const showHistory = (t: HistoryTab) => {
     pickPaneTab("diffs");
@@ -167,22 +171,13 @@ export function App() {
   const autoReview = useQuery(core("getAutoReviewWorkspaces")).data;
   const commentToAgent = useQuery(core("getCommentToAgent")).data;
   const postComments = useQuery(core("getPostComments")).data;
-  const workspaces =
-    useQuery({ ...core("listWorkspaces", current?.id ?? 0), enabled: !!current }).data ?? [];
+  const workspaces = allWorkspaces.filter((w) => w.projectId === current?.id);
   const closedTabQuery = useQuery(core("getClosedWorkspaceTabs"));
-  const closedTabs = new Set(closedTabQuery.data ?? []);
-  const changeTab = (id: number, open: boolean) => {
-    const key = core("getClosedWorkspaceTabs").queryKey;
-    const before = queryClient.getQueryData<number[]>(key) ?? [];
-    queryClient.setQueryData(
-      key,
-      open ? before.filter((tab) => tab !== id) : [...new Set([...before, id])],
-    );
-    void window.coxswain
-      .setWorkspaceTabOpen(id, open)
-      .catch(() => queryClient.setQueryData(key, before));
-  };
-  const openWorkspaces = closedTabQuery.data ? workspaces.filter((w) => !closedTabs.has(w.id)) : [];
+  const [closing, setClosing] = useState(new Set<number>());
+  const closedTabs = new Set([...(closedTabQuery.data ?? []), ...closing]);
+  const handledMerges = useRef(new Set<number>());
+  const queued = closedTabQuery.data ? allWorkspaces.filter((w) => !closedTabs.has(w.id)) : [];
+  const openWorkspaces = queued.filter((w) => w.projectId === current?.id);
   const latestWorkspace = openWorkspaces.reduce<Workspace | undefined>(
     (latest, w) =>
       w.lastOpenedAt === "1970-01-01T00:00:00.000Z"
@@ -192,62 +187,133 @@ export function App() {
           : latest,
     undefined,
   );
-  const currentWorkspace = openWorkspaces.find((w) => w.id === search.ws) ?? latestWorkspace;
+  // Closing a row must not select the startup fallback before the router selects its neighbor.
+  const currentWorkspace = workspaces.find((w) => w.id === search.ws) ?? latestWorkspace;
+  const [queueOpen, setQueueOpen] = preference("queueOpen");
+  const [queueWidth, setQueueWidth] = preference("queueWidth");
+  const remainingWidth = viewerMin + (paneOpen ? 240 : 0) + (agentsOpen ? 240 : 0);
+  const [queueSearch, setQueueSearch] = useState("");
+  useEffect(() => setQueueSearch(""), [queueOpen]);
+  const { repos, pulls, live, pending } = useQueuePulls(projects ?? [], queued);
+  const [autoClose] = preference("autoCloseMerged");
+  const merged = new Set<number>();
+  if (autoClose) {
+    for (const [id, pull] of live)
+      if (pull.state === "merged" && !handledMerges.current.has(id)) merged.add(id);
+  }
+  const projectNames = new Map(projects?.map((p) => [p.id, p.github ?? p.name]));
+  const [queueFilter] = preference("queueFilter");
+  const checkingQueue = (autoClose || queueFilter !== "All workspaces") && pending.size > 0;
+  const rows = queueRows(
+    checkingQueue ? queued.filter((w) => !pending.has(w.id)) : queued,
+    pulls,
+    projectNames,
+    preference("queueSort")[0],
+    preference("queueDescending")[0],
+    queueSearch,
+    queueFilter,
+    pending,
+  );
+  const queue = rows.map((row) => row.workspace);
+  const selectedPull = currentWorkspace && pulls.get(currentWorkspace.id);
+  const workspaceTitle = selectedPull
+    ? `#${selectedPull.number} · ${selectedPull.title}`
+    : currentWorkspace && workspaceLabel(currentWorkspace);
   const tabRequest = useRef(0);
-  const selectWorkspace = async (id: number) => {
-    const request = ++tabRequest.current;
+  const selectWorkspace = (id: number) => {
+    tabRequest.current++;
     const destination = {
       ...(workspaceLocations.current.get(id) ?? { ws: id }),
       settings: undefined,
     };
-    await prepareGuide(id, destination).catch(() => {});
-    if (request !== tabRequest.current) return;
-    if (closedTabs.has(id)) changeTab(id, true);
+    // Warm the same queries the canvas reads, without holding navigation behind file I/O.
+    void prepareGuide(id, destination).catch(() => {});
     close();
     return navigate({ to: "/", search: destination });
   };
-  const closeWorkspaceTab = (w: Workspace) => {
-    tabRequest.current++;
-    changeTab(w.id, false);
-    if (w.id !== currentWorkspace?.id) return;
-    const index = openWorkspaces.findIndex((tab) => tab.id === w.id);
-    const remaining = openWorkspaces.filter((tab) => tab.id !== w.id);
-    const next = remaining[Math.min(index, remaining.length - 1)];
-    if (next) void selectWorkspace(next.id);
-    else void navigate({ to: "/", search: {} });
+  const closeWorkspaces = async (ids: Set<number>, automatic: boolean) => {
+    setClosing((before) => new Set([...before, ...ids]));
+    if (currentWorkspace && ids.has(currentWorkspace.id)) {
+      tabRequest.current++;
+      const index = queue.findIndex((tab) => tab.id === currentWorkspace.id);
+      const next =
+        queue.find((tab, i) => i > index && !ids.has(tab.id)) ??
+        queue.findLast((tab) => !ids.has(tab.id));
+      if (next) void selectWorkspace(next.id);
+      else void navigate({ to: "/", search: {} });
+    }
+    const errors: string[] = [];
+    // Don't start dozens of git processes when enabling auto-close for an existing queue.
+    for (const id of ids) {
+      if (
+        automatic &&
+        !queryClient.getQueryData(core("getUiPreferences").queryKey)?.autoCloseMerged
+      )
+        break;
+      try {
+        await window.coxswain.removeWorkspace(id);
+        // The change event's list refresh can arrive after the IPC reply. Don't flash the row again.
+        const workspace = allWorkspaces.find((w) => w.id === id);
+        if (workspace)
+          queryClient.setQueryData(core("listWorkspaces", workspace.projectId).queryKey, (before) =>
+            before?.filter((w) => w.id !== id),
+          );
+        workspaceLocations.current.delete(id);
+      } catch (error) {
+        errors.push(String(error));
+      }
+    }
+    setClosing((before) => new Set([...before].filter((id) => !ids.has(id))));
+    if (errors.length)
+      await window.coxswain.showError({
+        message: "Some workspaces couldn’t be closed",
+        detail: errors.join("\n"),
+      });
   };
+  const closeWorkspaceTab = async (w: Workspace) => {
+    const ok = await window.coxswain.confirm({
+      message: `Close ${workspaceLabel(w)} in ${projectNames.get(w.projectId)}?`,
+      detail:
+        "This permanently deletes the worktree, Guides, local comments, Reviewed marks and agent sessions. Git branches and GitHub comments are unaffected.",
+      action: "Close Workspace",
+    });
+    if (ok) await closeWorkspaces(new Set([w.id]), false);
+  };
+  useEffect(() => {
+    if (!autoClose) {
+      handledMerges.current.clear();
+      return;
+    }
+    for (const id of merged) handledMerges.current.add(id);
+    if (merged.size) void closeWorkspaces(merged, true);
+  });
   const opening = async (open: Promise<Workspace>) => {
+    const request = ++tabRequest.current;
     const workspace = await open;
+    if (request !== tabRequest.current) return;
     // In the list at once, so it's selected; the core's change brings the rest.
     queryClient.setQueryData(core("listWorkspaces", workspace.projectId).queryKey, (before = []) =>
-      before.some((w) => w.id === workspace.id) ? before : [...before, workspace],
+      before.some((w) => w.id === workspace.id)
+        ? before.map((w) => (w.id === workspace.id ? workspace : w))
+        : [...before, workspace],
     );
     await selectWorkspace(workspace.id);
   };
-  const newPullWorkspace = (p: PullRequest) =>
-    current && opening(window.coxswain.openPullRequestWorkspace(current.id, p.number, p.headRef));
-  // Rejects with the reason if git won't take the branch's name; the new workspace screen shows it.
-  const newBranchWorkspace = async (branch: string, base: string) => {
-    if (current) await opening(window.coxswain.openBranchWorkspace(current.id, branch, base));
+  const newPullWorkspace = async (projectId: number, p: PullRequest) => {
+    try {
+      await opening(window.coxswain.openPullRequestWorkspace(projectId, p.number, p.headRef));
+    } catch (error) {
+      await window.coxswain.showError({
+        message: `Couldn’t open PR #${p.number}`,
+        detail: String(error),
+      });
+    }
   };
-
-  // The workspace's entries, reviewed files and agent sessions go with it; its worktree stays on disk.
-  const removeWorkspace = async (w: Workspace) => {
-    const ok = await window.coxswain.confirm({
-      message: `Remove ${workspaceLabel(w)} from the workspace tabs?`,
-      detail: `Its comments, reviewed files and agent sessions are deleted. The worktree stays on disk, and adding the ${w.prNumber !== null ? "PR" : "branch"} again reuses it.`,
-      action: "Remove",
-    });
-    if (!ok) return;
-    await window.coxswain.removeWorkspace(w.id);
-  };
-
   // ADR 0008: clone as soon as a project is current; opening a workspace waits for it.
-  const [cloning, setCloning] = useState(false);
   useEffect(() => {
     if (!current) return;
-    setCloning(true);
-    window.coxswain.cloneProject(current.id).finally(() => setCloning(false));
+    if (current.id !== projects?.[0]?.id) void window.coxswain.openProject(current.id);
+    void window.coxswain.cloneProject(current.id);
   }, [current?.id]);
 
   // The router chooses the workspace and canvas together; SQLite only supplies the startup default.
@@ -264,11 +330,6 @@ export function App() {
     [router],
   );
   const moved = lastAction.current !== "PUSH" && lastAction.current !== "REPLACE";
-  useEffect(() => {
-    const id = search.ws;
-    if (!moved || !id || !closedTabs.has(id)) return;
-    changeTab(id, true);
-  }, [moved, search.ws]);
   // A new entry with these changes to what the canvas shows. Stable, so the memoised Viewers don't redraw.
   const show = useCallback(
     (changes: CanvasSearch, replace = false) => {
@@ -294,7 +355,6 @@ export function App() {
   useEffect(() => window.coxswain.setNavigation(canBack, canForward), [canBack, canForward]);
   // Initial project load (or removal of the selected workspace) uses its last opened workspace.
   useEffect(() => {
-    if (moved && search.ws && closedTabs.has(search.ws)) return;
     if (currentWorkspace && search.ws !== currentWorkspace.id)
       void navigate({
         to: "/",
@@ -319,7 +379,7 @@ export function App() {
   const views = viewsQuery.data ?? (viewsQuery.isError ? noViews : undefined);
   const pinnedGuide =
     view === "sections" && s.viewId !== null && !s.commit && !s.scope ? views?.[0] : undefined;
-  const pr = usePullRequest(currentWorkspace, pinnedGuide);
+  const pr = usePullRequest(currentWorkspace, view, pinnedGuide);
 
   // The Commits menu: one commit's diff (its parent to it) in place of all changes. Dropped when the PR's head moves.
   const commit = s.commit ?? null;
@@ -362,7 +422,12 @@ export function App() {
   // HEAD, and whether anything isn't committed on top of it: the Commits pane's Uncommitted changes.
   const uncommitted = useQuery({
     ...core("uncommitted", currentWorkspace?.id ?? 0),
-    enabled: !!currentWorkspace && !!pr.commits,
+    enabled:
+      !!currentWorkspace &&
+      !!pr.commits &&
+      (scope === "uncommitted" ||
+        scope === "unpushed" ||
+        (view === "diffs" && historyOpen && history === "commits")),
   }).data;
   const committed = uncommitted?.status === "ok" ? uncommitted.head : null;
   // The range the diff shows (null: all of it, live), and what a new view is asked to cover: the commit, turn or scope
@@ -649,7 +714,7 @@ export function App() {
     ? guideSidebar
     : {
         guide: canvasView ?? undefined,
-        sections,
+        sections: views ? (sections ?? []) : null,
         entries,
         changed: diffPr.changed ?? [],
         changedSinceReview,
@@ -1119,29 +1184,9 @@ export function App() {
   const guideAuthors = [...new Set(sidebarThreads.map(threadAuthor))]
     .sort()
     .map((name) => ({ name, isBot: botAuthors.has(name) || botLogin(name) }));
-  const reviewThreads = sidebarThreads.filter((e) => !e.resolvedAt && isComment(e));
-  const canSubmitReview =
-    !!currentWorkspace && (!!pr.details || reviewThreads.length > 0) && !sendingReview;
-  const submitReview = () => setSubmittingReview(true);
   const showThreads = () => {
     setPaneOpen(true);
     pickPaneTab("sections");
-  };
-  const sendReview = async (threadIds: number[]) => {
-    if (!currentWorkspace) return;
-    setSendingReview(true);
-    setReviewNotice("Sending review to agent…");
-    setAgentsOpen(true);
-    try {
-      const result = await window.coxswain.sendReview(currentWorkspace.id, threadIds);
-      setReviewNotice(result.status === "error" ? result.message : null);
-      if (result.status === "error") showThreads();
-    } catch (error) {
-      setReviewNotice((error as Error).message);
-      showThreads();
-    } finally {
-      setSendingReview(false);
-    }
   };
   const [updatingRemote, setUpdatingRemote] = useState(false);
   const updateRemote = async () => {
@@ -1253,12 +1298,6 @@ export function App() {
   ];
   const actions: Action[] = [
     {
-      id: "submit-review",
-      title: "Submit Review",
-      enabled: onMain && canSubmitReview,
-      run: submitReview,
-    },
-    {
       id: "show-threads",
       title: "Show Threads",
       enabled: onMain && !!currentWorkspace,
@@ -1267,7 +1306,7 @@ export function App() {
 
     {
       id: "close-workspace-tab",
-      title: search.settings ? "Close Settings Tab" : "Close Workspace Tab",
+      title: search.settings ? "Close Settings" : "Close Workspace",
       shortcut: "⌘W",
       enabled: !!search.settings || (onMain && !!currentWorkspace),
       run: () => {
@@ -1276,7 +1315,7 @@ export function App() {
       },
     },
     ...Array.from({ length: 9 }, (_, i): Action => {
-      const w = i === 8 ? openWorkspaces.at(-1) : openWorkspaces[i];
+      const w = i === 8 ? queue.at(-1) : queue[i];
       return {
         id: `workspace-${i + 1}`,
         title: i === 8 ? "Last Workspace" : `Workspace ${i + 1}`,
@@ -1291,11 +1330,10 @@ export function App() {
       id: by === 1 ? "next-workspace" : "previous-workspace",
       title: by === 1 ? "Next Workspace" : "Previous Workspace",
       shortcut: by === 1 ? "⌃Tab" : "⌃⇧Tab",
-      enabled: onMain && openWorkspaces.length > 1,
+      enabled: onMain && queue.some((w) => w.id !== currentWorkspace?.id),
       run: () => {
-        const i = openWorkspaces.findIndex((w) => w.id === currentWorkspace?.id);
-        const w =
-          openWorkspaces[(Math.max(0, i) + by + openWorkspaces.length) % openWorkspaces.length];
+        const i = queue.findIndex((w) => w.id === currentWorkspace?.id);
+        const w = queue[((i < 0 && by < 0 ? 0 : i) + by + queue.length) % queue.length];
         if (w) void selectWorkspace(w.id);
       },
     })),
@@ -1436,12 +1474,14 @@ export function App() {
       enabled: viewSettings.diffStyle !== "split",
       run: () => setViewSettings((v) => ({ ...v, diffStyle: "split" })),
     },
-    ...workspaces.map((w) => ({
-      id: `workspace:${w.id}`,
-      title: `Open Workspace: ${workspaceLabel(w)}`,
-      enabled: w.id !== currentWorkspace?.id,
-      run: () => void selectWorkspace(w.id),
-    })),
+    ...allWorkspaces
+      .filter((w) => !closing.has(w.id))
+      .map((w) => ({
+        id: `workspace:${w.id}`,
+        title: `Open Workspace: ${projectNames.get(w.projectId)} · ${workspaceLabel(w)}`,
+        enabled: w.id !== currentWorkspace?.id,
+        run: () => void selectWorkspace(w.id),
+      })),
     {
       id: "new-workspace",
       title: "New Workspace…",
@@ -1503,32 +1543,43 @@ export function App() {
   if (!setup.data) return null; // local and quick, like the projects below
   if (setup.data.problems.length)
     return <Setup check={setup.data} onRetry={() => void setup.refetch()} />;
-  if (search.settings && !current) return <Settings onClose={closeSettings} />;
+  if (!projects) return null; // local and near-instant, so no loading screen
+  const settings = (
+    <Settings
+      embedded={!!current}
+      onClose={closeSettings}
+      workspaceId={currentWorkspace?.id}
+      repositories={
+        <ProjectBrowser projects={projects} current={current} onSelect={selectProject} />
+      }
+    />
+  );
+  if (search.settings && !current) return settings;
   // Projects and New workspace are dialogs over the screen below them.
   const dialog =
     screen === "projects" || screen === "projects-add-local" || screen === "projects-create" ? (
       <Projects
-        projects={projects ?? []}
+        projects={projects}
         current={current}
         start={match(screen)
           .with("projects-add-local", () => "add-local" as const)
           .with("projects-create", () => "create" as const)
           .otherwise(() => null)}
         onSelect={selectProject}
-        onAdded={close}
         onClose={close}
       />
     ) : screen === "new-workspace" && current ? (
       <NewWorkspace
-        project={current}
-        openPrNumbers={workspaces.flatMap((w) => (w.prNumber !== null ? [w.prNumber] : []))}
-        openBranches={workspaces.flatMap((w) => (w.branch ? [w.branch] : []))}
+        projects={projects}
+        current={current}
+        workspaces={allWorkspaces}
         onSelect={newPullWorkspace}
-        onBranch={newBranchWorkspace}
+        onBranch={(id, branch, base) =>
+          opening(window.coxswain.openBranchWorkspace(id, branch, base))
+        }
         onClose={close}
       />
     ) : null;
-  if (!projects) return null; // local and near-instant, so no loading screen
   if (!current)
     return (
       <>
@@ -1573,568 +1624,584 @@ export function App() {
       .with({ kind: "dismissed" }, () => {})
       .exhaustive();
   };
-  // Workspace tabs above the primary canvas, with optional navigation and chat panes.
+  // The PR queue, Navigator and Chat can each collapse independently.
   return (
     // Side panes keep their dragged width but shrink with the window before the Viewer goes below viewerMin.
-    <div className="workspace-shell relative flex h-full flex-col select-none overflow-hidden text-sm">
+    <div
+      className="workspace-shell relative flex h-full select-none overflow-hidden text-sm"
+      data-chat={agentsOpen}
+      style={
+        {
+          "--queue-width": `${queueWidth}px`,
+          "--remaining-width": `${remainingWidth}px`,
+        } as React.CSSProperties
+      }
+    >
       {dialog}
       {updatingGuide !== null && (
         <UpdateGuideDialog workspaceId={updatingGuide} onClose={() => setUpdatingGuide(null)} />
       )}
-      {submittingReview && currentWorkspace && (
-        <SubmitReviewDialog
-          key={currentWorkspace.id}
-          workspaceId={currentWorkspace.id}
-          pr={pr.details}
-          onViewThread={viewThread}
-          onSendToAgent={(ids) => void sendReview(ids)}
-          onCopied={() => {
-            setReviewNotice("Review prompt copied");
-            showThreads();
-          }}
-          onClose={() => setSubmittingReview(false)}
-        />
-      )}
-      <WorkspaceTabs
-        project={current}
-        cloning={cloning}
-        workspaces={openWorkspaces}
+      <WorkspaceBar
+        title={
+          search.settings
+            ? "Settings"
+            : [current.github ?? current.name, workspaceTitle].filter(Boolean).join(" · ")
+        }
+        queueOpen={queueOpen}
+        onToggleQueue={() => setQueueOpen(!queueOpen)}
         current={currentWorkspace}
-        onProjects={async () => {
-          const picked = await window.coxswain.showProjectsMenu(
-            projects.map((p) => ({ id: p.id, label: projectLabel(p) })),
-          );
-          if (picked === null) setScreen("projects");
-          else if (picked !== current.id) await selectProject(picked);
-        }}
-        onSelect={(w) => void selectWorkspace(w.id)}
-        onRemove={removeWorkspace}
-        onClose={closeWorkspaceTab}
-        settingsOpen={settingsTabOpen || !!search.settings}
-        settingsActive={!!search.settings}
-        onSelectSettings={openAppSettings}
-        onCloseSettings={closeSettings}
-        onNew={() => setScreen("new-workspace")}
         agentsOpen={agentsOpen}
         onToggleAgents={() => setAgentsOpen(!agentsOpen)}
         onSettings={() => void openSettings()}
         paneOpen={paneOpen}
         onTogglePane={() => setPaneOpen((open) => !open)}
-        pullRequest={pr.details}
+        pullRequest={search.settings ? null : pr.details}
+        queuedPull={search.settings ? undefined : selectedPull}
+        openedHead={
+          pr.details || (currentWorkspace && live.has(currentWorkspace.id))
+            ? pr.openedHead
+            : undefined
+        }
         onShowPr={() => void show({ pr: true })}
         prOpen={!!s.pr}
       />
-
-      {palette !== null && (
-        <CommandPalette
-          workspaceId={currentWorkspace?.id}
-          actions={actions}
-          initialQuery={palette}
-          onOpen={openQuickly}
-          onClose={() => setPalette(null)}
+      {queueOpen && (
+        <PrQueue
+          repos={repos}
+          live={live}
+          checking={checkingQueue}
+          onOpen={newPullWorkspace}
+          rows={rows.filter((row) => !merged.has(row.workspace.id))}
+          current={currentWorkspace?.id}
+          search={queueSearch}
+          onSearch={setQueueSearch}
+          onSelect={(w) => void selectWorkspace(w.id)}
+          onClose={closeWorkspaceTab}
+          settingsOpen={settingsTabOpen || !!search.settings}
+          settingsActive={!!search.settings}
+          onSelectSettings={openAppSettings}
+          onCloseSettings={closeSettings}
         />
       )}
-      {(settingsTabOpen || search.settings) && (
-        <div
-          className="flex min-h-0 flex-1 pt-[var(--ui-toolbar-height)]"
-          style={!search.settings ? { display: "none" } : undefined}
-        >
-          <Settings embedded onClose={closeSettings} workspaceId={currentWorkspace?.id} />
-        </div>
+
+      {queueOpen && (
+        <Splitter
+          min={220}
+          max={560}
+          label="Resize PR queue"
+          remainingMin={remainingWidth}
+          onResize={setQueueWidth}
+        />
       )}
-      <div
-        className="flex min-h-0 flex-1"
-        style={search.settings ? { display: "none" } : undefined}
-      >
-        {/* The canvas: what the agent and the human look at together. For now, the workspace's file diffs. */}
+      <div className="flex min-w-0 flex-1">
+        {palette !== null && (
+          <CommandPalette
+            workspaceId={currentWorkspace?.id}
+            actions={actions}
+            initialQuery={palette}
+            onOpen={openQuickly}
+            onClose={() => setPalette(null)}
+          />
+        )}
+        {(settingsTabOpen || search.settings) && (
+          <div
+            className="flex min-h-0 min-w-0 flex-1 pt-[var(--ui-toolbar-height)]"
+            style={!search.settings ? { display: "none" } : undefined}
+          >
+            {settings}
+          </div>
+        )}
         <div
-          style={{ minWidth: viewerMin }}
-          className="relative flex min-w-0 flex-1 flex-col"
-          onPointerDownCapture={() => activateFindPane("canvas")}
-          onFocusCapture={() => activateFindPane("canvas")}
+          className="flex min-h-0 min-w-0 flex-1"
+          style={search.settings ? { display: "none" } : undefined}
         >
-          {!currentWorkspace ? (
-            <Centered>No open tabs. Reopen a workspace with ⌘K, or start one with +</Centered>
-          ) : (
-            <div className="flex min-h-0 flex-1">
-              {
-                <>
-                  <div
-                    style={{ width: leftWidth, display: paneOpen ? undefined : "none" }}
-                    className={cn(
-                      "workspace-sidebar flex min-w-60 flex-col border-r pt-[var(--ui-toolbar-height)]",
-                      divider,
-                    )}
-                  >
-                    <PaneBar
-                      tab={view}
-                      files={fileCountLabel(
-                        view === "diffs" ? diffPr.changed : pr.changed,
-                        view === "diffs" ? reviewedQuery.data : liveReviewedQuery.data,
-                        viewSettings.showReviewed,
+          {/* The canvas: what the agent and the human look at together. For now, the workspace's file diffs. */}
+          <div
+            style={{ minWidth: viewerMin }}
+            className="relative flex min-w-0 flex-1 flex-col"
+            onPointerDownCapture={() => activateFindPane("canvas")}
+            onFocusCapture={() => activateFindPane("canvas")}
+          >
+            {!currentWorkspace ? (
+              <Centered>Search the PR queue to open a workspace or use ⌘K for branches</Centered>
+            ) : (
+              <div className="flex min-h-0 flex-1">
+                {
+                  <>
+                    <div
+                      style={{ width: leftWidth, display: paneOpen ? undefined : "none" }}
+                      className={cn(
+                        "workspace-sidebar flex min-w-60 flex-col border-r pt-[var(--ui-toolbar-height)]",
+                        divider,
                       )}
-                      onTab={pickPaneTab}
-                      onHide={() => setPaneOpen(false)}
-                      onOptions={() =>
-                        match(view)
-                          .with("sections", async () => {
-                            const picked = await window.coxswain.showGuideMenu(
-                              guideOptions,
-                              guideAuthors,
-                            );
-                            if (picked !== null) setGuideOptions(picked);
-                          })
-                          .with("diffs", async () => {
-                            const picked = await window.coxswain.showChangesMenu(
-                              guideOptions,
-                              guideAuthors,
-                              viewSettings.layout,
-                              groupChanges,
-                            );
-                            match(picked)
-                              .with({ kind: "grouping" }, ({ enabled }) => setGroupChanges(enabled))
-                              .with({ kind: "filters" }, ({ options }) => {
-                                setGuideOptions(options);
-                              })
-                              .with({ kind: "layout" }, ({ layout }) =>
-                                setViewSettings((settings) => ({ ...settings, layout })),
-                              )
-                              .with(null, () => {})
-                              .exhaustive();
-                          })
-                          .with("files", async () => {
-                            const settings = await window.coxswain.showFilesMenu(viewSettings);
-                            if (settings) setViewSettings(settings);
-                          })
-                          .exhaustive()
-                      }
-                    />
-                    <div className="flex min-h-0 flex-1 flex-col">
-                      <div
-                        className={cn(
-                          "flex flex-1 flex-col",
-                          view === "diffs" && historyOpen && pr.commits ? "min-h-24" : "min-h-0",
-                        )}
-                      >
-                        {view === "sections" ? (
-                          <>
-                            <GuideProgress
-                              workspaceId={currentWorkspace.id}
-                              hasGuide={!!views?.some((item) => item.guide)}
-                            />
-                            <Sections
-                              follow={!s.pr && canvasView?.id === guideNavigation.guide?.id}
-                              sections={guideNavigation.sections}
-                              readingPosition={readingPosition}
-                              viewId={guideNavigation.guide?.id}
-                              entries={guideNavigation.entries}
-                              turns={turns}
-                              options={guideOptions}
-                              showReviewed={viewSettings.showReviewed}
-                              authors={guideAuthors}
-                              changed={guideNavigation.changed}
-                              changedSinceReview={guideNavigation.changedSinceReview}
-                              isReviewed={guideNavigation.isReviewed}
-                              onOpenFile={(path) => openReviewFile(path, "sections")}
-                              onFileReviewedChange={markGuideFile}
-                              onViewThread={viewThread}
-                              notice={reviewNotice}
-                              onPick={(section) =>
-                                void show({
-                                  view: "sections",
-                                  viewId: guideNavigation.guide?.id,
-                                  commit: undefined,
-                                  scope: undefined,
-                                  section,
-                                  at: undefined,
-                                  file: undefined,
-                                })
-                              }
-                              onReviewedChange={(index, on) => {
-                                const files = guideNavigation.sections?.[index]?.files ?? [];
-                                if (canvasView?.id === guideNavigation.guide?.id)
-                                  markSection(files, on);
-                                else files.forEach((file) => markGuideFile(file, on));
-                              }}
-                            />
-                          </>
-                        ) : null}
-                        <RetainedNavigator
-                          key={currentWorkspace.id}
-                          workspace={currentWorkspace}
-                          pr={diffPr}
-                          livePr={pr}
-                          options={guideOptions}
-                          authors={guideAuthors}
-                          turns={turns}
-                          onViewThread={viewThread}
-                          view={view}
-                          layout={viewSettings.layout}
-                          groupChanges={groupChanges}
-                          reviewed={reviewed}
-                          changedSinceReview={changedSinceReview}
-                          showReviewed={viewSettings.showReviewed}
-                          entries={entries}
-                          local={range ? undefined : (pr.local ?? undefined)}
-                          selected={
-                            view === "diffs"
-                              ? s.at
-                              : opened?.kind === "file"
-                                ? opened.path
-                                : undefined
-                          }
-                          onOpen={(path) => openReviewFile(path, "diffs")}
-                          onOpenFile={openFile}
-                          onReviewedChange={markReviewed}
-                        />
-                      </div>
-                      {view === "diffs" && historyOpen && pr.commits && (
-                        <Splitter
-                          axis="y"
-                          fromEnd
-                          min={96}
-                          max={1200}
-                          remainingMin={96}
-                          label="Resize Commits and Turns"
-                          onResize={setHistoryHeight}
-                        />
-                      )}
-                      {view === "diffs" && (
-                        <div
-                          style={
-                            historyOpen && pr.commits
-                              ? { height: historyHeight ?? "50%", maxHeight: "calc(100% - 96px)" }
-                              : undefined
-                          }
-                          className="flex shrink-0 flex-col min-h-0"
-                        >
-                          <HistoryBar
-                            tab={history}
-                            open={historyOpen && !!pr.commits}
-                            ready={!!pr.commits}
-                            onTab={showHistory}
-                            onToggle={() => setHistoryOpen((o) => !o)}
-                          />
-                          {historyOpen &&
-                            pr.commits &&
-                            (history === "turns" ? (
-                              <Turns
-                                workspaceId={currentWorkspace.id}
-                                current={commit}
-                                onPick={pickCommit}
-                              />
-                            ) : (
-                              <Commits
-                                workspaceId={currentWorkspace.id}
-                                mergeBase={pr.commits.mergeBase}
-                                head={pr.commits.head}
-                                canOpenPr={currentWorkspace.prNumber === null && !!current.github}
-                                remote={pr.remote}
-                                problem={gitProblem}
-                                current={commit}
-                                onPick={pickCommit}
-                                uncommitted={uncommitted?.status === "ok" ? uncommitted.size : null}
-                                uncommittedOn={!commit && !canvasView && scope === "uncommitted"}
-                                onPickUncommitted={() => pickScope("uncommitted")}
-                                onPush={() => void push(currentWorkspace)}
-                                onOpenPullRequest={() => void openPullRequest(currentWorkspace)}
-                                checks={pr.details?.commitChecks ?? {}}
-                              />
-                            ))}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                  {paneOpen && (
-                    <Splitter
-                      min={240}
-                      max={720}
-                      onResize={setLeftWidth}
-                      label="Resize file sidebar"
-                    />
-                  )}
-                </>
-              }
-              <div className="relative flex min-w-0 flex-1 flex-col">
-                <div
-                  className={cn(
-                    "absolute right-4 left-4 z-40",
-                    view === "files"
-                      ? "top-[calc(var(--ui-toolbar-height)+48px)]"
-                      : "top-[calc(var(--ui-toolbar-height)+8px)]",
-                  )}
-                >
-                  <FindBar pane="canvas" />
-                </div>
-                {s.pr ? (
-                  pr.details ? (
-                    <PullRequestPanel
-                      key={currentWorkspace.id}
-                      workspaceId={currentWorkspace.id}
-                      pr={pr.details}
-                    />
-                  ) : (
-                    <Centered>Loading the pull request…</Centered>
-                  )
-                ) : (
-                  <PreserveReviewScroll
-                    canvasRef={canvas}
-                    identity={`${currentWorkspace.id}:${view}:${viewId ?? "changes"}`}
-                    showReviewed={viewSettings.showReviewed}
-                  >
-                    <RetainedCanvas
-                      key={currentWorkspace.id}
-                      surface={match(view)
-                        .with("files", () => "files" as const)
-                        .with("sections", () =>
-                          canvasView ? ("guide" as const) : ("changes" as const),
-                        )
-                        .with("diffs", () => "changes" as const)
-                        .exhaustive()}
-                      ready={canvasReady}
-                      canvasRef={canvas}
                     >
-                      <div
-                        style={{ minWidth: viewerMin }}
-                        className="review-canvas flex min-w-0 flex-1 flex-col bg-neutral-50 dark:bg-neutral-950"
-                        onScrollCapture={onCanvasScroll}
-                      >
-                        {view === "files" && (
-                          <div className="shrink-0 pt-[var(--ui-toolbar-height)]">
-                            <FileTabs
-                              tabs={editorTabs}
-                              active={s.file ? { path: s.file, commit: s.fileAt } : undefined}
-                              onSelect={(tab) => openFile(tab.path, undefined, tab.commit)}
-                              onClose={(tab) => void show(closeEditorFile(s, tab))}
+                      <PaneBar
+                        tab={view}
+                        files={fileCountLabel(
+                          view === "diffs" ? diffPr.changed : pr.changed,
+                          view === "diffs" ? reviewedQuery.data : liveReviewedQuery.data,
+                          viewSettings.showReviewed,
+                        )}
+                        onTab={pickPaneTab}
+                        onHide={() => setPaneOpen(false)}
+                        onOptions={() =>
+                          match(view)
+                            .with("sections", async () => {
+                              const picked = await window.coxswain.showGuideMenu(
+                                guideOptions,
+                                guideAuthors,
+                              );
+                              if (picked !== null) setGuideOptions(picked);
+                            })
+                            .with("diffs", async () => {
+                              const picked = await window.coxswain.showChangesMenu(
+                                guideOptions,
+                                guideAuthors,
+                                viewSettings.layout,
+                                groupChanges,
+                              );
+                              match(picked)
+                                .with({ kind: "grouping" }, ({ enabled }) =>
+                                  setGroupChanges(enabled),
+                                )
+                                .with({ kind: "filters" }, ({ options }) => {
+                                  setGuideOptions(options);
+                                })
+                                .with({ kind: "layout" }, ({ layout }) =>
+                                  setViewSettings((settings) => ({ ...settings, layout })),
+                                )
+                                .with(null, () => {})
+                                .exhaustive();
+                            })
+                            .with("files", async () => {
+                              const settings = await window.coxswain.showFilesMenu(viewSettings);
+                              if (settings) setViewSettings(settings);
+                            })
+                            .exhaustive()
+                        }
+                      />
+                      <div className="flex min-h-0 flex-1 flex-col">
+                        <div
+                          className={cn(
+                            "flex flex-1 flex-col",
+                            view === "diffs" && historyOpen && pr.commits ? "min-h-24" : "min-h-0",
+                          )}
+                        >
+                          {view === "sections" ? (
+                            <>
+                              <GuideProgress
+                                workspaceId={currentWorkspace.id}
+                                hasGuide={!!views?.some((item) => item.guide)}
+                              />
+                              <Sections
+                                follow={!s.pr && canvasView?.id === guideNavigation.guide?.id}
+                                sections={guideNavigation.sections}
+                                readingPosition={readingPosition}
+                                viewId={guideNavigation.guide?.id}
+                                entries={guideNavigation.entries}
+                                turns={turns}
+                                options={guideOptions}
+                                showReviewed={viewSettings.showReviewed}
+                                authors={guideAuthors}
+                                changed={guideNavigation.changed}
+                                changedSinceReview={guideNavigation.changedSinceReview}
+                                isReviewed={guideNavigation.isReviewed}
+                                onOpenFile={(path) => openReviewFile(path, "sections")}
+                                onFileReviewedChange={markGuideFile}
+                                onViewThread={viewThread}
+                                onPick={(section) =>
+                                  void show({
+                                    view: "sections",
+                                    viewId: guideNavigation.guide?.id,
+                                    commit: undefined,
+                                    scope: undefined,
+                                    section,
+                                    at: undefined,
+                                    file: undefined,
+                                  })
+                                }
+                                onReviewedChange={(index, on) => {
+                                  const files = guideNavigation.sections?.[index]?.files ?? [];
+                                  if (canvasView?.id === guideNavigation.guide?.id)
+                                    markSection(files, on);
+                                  else files.forEach((file) => markGuideFile(file, on));
+                                }}
+                              />
+                            </>
+                          ) : null}
+                          <RetainedNavigator
+                            key={currentWorkspace.id}
+                            workspace={currentWorkspace}
+                            pr={diffPr}
+                            livePr={pr}
+                            options={guideOptions}
+                            authors={guideAuthors}
+                            turns={turns}
+                            onViewThread={viewThread}
+                            view={view}
+                            layout={viewSettings.layout}
+                            groupChanges={groupChanges}
+                            reviewed={reviewed}
+                            changedSinceReview={changedSinceReview}
+                            showReviewed={viewSettings.showReviewed}
+                            entries={entries}
+                            local={range ? undefined : (pr.local ?? undefined)}
+                            selected={
+                              view === "diffs"
+                                ? s.at
+                                : opened?.kind === "file"
+                                  ? opened.path
+                                  : undefined
+                            }
+                            onOpen={(path) => openReviewFile(path, "diffs")}
+                            onOpenFile={openFile}
+                            onReviewedChange={markReviewed}
+                          />
+                        </div>
+                        {view === "diffs" && historyOpen && pr.commits && (
+                          <Splitter
+                            axis="y"
+                            fromEnd
+                            min={96}
+                            max={1200}
+                            remainingMin={96}
+                            label="Resize Commits and Turns"
+                            onResize={setHistoryHeight}
+                          />
+                        )}
+                        {view === "diffs" && (
+                          <div
+                            style={
+                              historyOpen && pr.commits
+                                ? { height: historyHeight ?? "50%", maxHeight: "calc(100% - 96px)" }
+                                : undefined
+                            }
+                            className="flex shrink-0 flex-col min-h-0"
+                          >
+                            <HistoryBar
+                              tab={history}
+                              open={historyOpen && !!pr.commits}
+                              ready={!!pr.commits}
+                              onTab={showHistory}
+                              onToggle={() => setHistoryOpen((o) => !o)}
                             />
+                            {historyOpen &&
+                              pr.commits &&
+                              (history === "turns" ? (
+                                <Turns
+                                  workspaceId={currentWorkspace.id}
+                                  current={commit}
+                                  onPick={pickCommit}
+                                />
+                              ) : (
+                                <Commits
+                                  workspaceId={currentWorkspace.id}
+                                  mergeBase={pr.commits.mergeBase}
+                                  head={pr.commits.head}
+                                  canOpenPr={currentWorkspace.prNumber === null && !!current.github}
+                                  remote={pr.remote}
+                                  problem={gitProblem}
+                                  current={commit}
+                                  onPick={pickCommit}
+                                  uncommitted={
+                                    uncommitted?.status === "ok" ? uncommitted.size : null
+                                  }
+                                  uncommittedOn={!commit && !canvasView && scope === "uncommitted"}
+                                  onPickUncommitted={() => pickScope("uncommitted")}
+                                  onPush={() => void push(currentWorkspace)}
+                                  onOpenPullRequest={() => void openPullRequest(currentWorkspace)}
+                                  checks={pr.details?.commitChecks ?? {}}
+                                />
+                              ))}
                           </div>
                         )}
-                        {!canvasReady ? (
-                          <Centered>
-                            {pr.commits || pr.problem ? "Loading…" : "Preparing the workspace…"}
-                          </Centered>
-                        ) : (
-                          <>
-                            {showFile && (
-                              // One Viewer per file: a reused one would scroll to a line in the file it drew before.
-                              <Viewer
-                                editor
-                                key={`${currentWorkspace.id}:${openedPath(opened)}:${s.fileAt ?? "live"}`}
-                                opened={opened}
-                                reviewed={false}
-                                {...viewerProps(
-                                  currentWorkspace,
-                                  pr.commits!.mergeBase,
-                                  s.fileAt,
-                                  openedPath(opened),
-                                )}
+                      </div>
+                    </div>
+                    {paneOpen && (
+                      <Splitter
+                        min={240}
+                        max={720}
+                        onResize={setLeftWidth}
+                        label="Resize file sidebar"
+                      />
+                    )}
+                  </>
+                }
+                <div className="relative flex min-w-0 flex-1 flex-col">
+                  <div
+                    className={cn(
+                      "absolute right-4 left-4 z-40",
+                      view === "files"
+                        ? "top-[calc(var(--ui-toolbar-height)+48px)]"
+                        : "top-[calc(var(--ui-toolbar-height)+8px)]",
+                    )}
+                  >
+                    <FindBar pane="canvas" />
+                  </div>
+                  {s.pr ? (
+                    pr.details ? (
+                      <PullRequestPanel
+                        key={currentWorkspace.id}
+                        workspaceId={currentWorkspace.id}
+                        pr={pr.details}
+                      />
+                    ) : (
+                      <WorkspaceLoading />
+                    )
+                  ) : (
+                    <PreserveReviewScroll
+                      canvasRef={canvas}
+                      identity={`${currentWorkspace.id}:${view}:${viewId ?? "changes"}`}
+                      showReviewed={viewSettings.showReviewed}
+                    >
+                      <RetainedCanvas
+                        key={currentWorkspace.id}
+                        surface={match(view)
+                          .with("files", () => "files" as const)
+                          .with("sections", () =>
+                            canvasView ? ("guide" as const) : ("changes" as const),
+                          )
+                          .with("diffs", () => "changes" as const)
+                          .exhaustive()}
+                        ready={canvasReady}
+                        fallback={<WorkspaceLoading />}
+                        canvasRef={canvas}
+                      >
+                        <div
+                          style={{ minWidth: viewerMin }}
+                          className="review-canvas flex min-w-0 flex-1 flex-col bg-neutral-50 dark:bg-neutral-950"
+                          onScrollCapture={onCanvasScroll}
+                        >
+                          {view === "files" && (
+                            <div className="shrink-0 pt-[var(--ui-toolbar-height)]">
+                              <FileTabs
+                                tabs={editorTabs}
+                                active={s.file ? { path: s.file, commit: s.fileAt } : undefined}
+                                onSelect={(tab) => openFile(tab.path, undefined, tab.commit)}
+                                onClose={(tab) => void show(closeEditorFile(s, tab))}
                               />
-                            )}
-                            {view === "files" && !showFile && (
-                              <Centered>Open a file from the sidebar or with ⇧⌘O</Centered>
-                            )}
-                            {view !== "files" && canvasView?.writing && !showFile && (
-                              <WritingViewNotice />
-                            )}
-                            {view === "sections" &&
-                              !showFile &&
-                              isGuideStale(canvasView, pr.commits?.mergeBase, pr.snapshot) && (
-                                <GuideStaleNotice
-                                  key={currentWorkspace.id}
-                                  workspaceId={currentWorkspace.id}
+                            </div>
+                          )}
+                          {canvasReady && (
+                            <>
+                              {showFile && (
+                                // One Viewer per file: a reused one would scroll to a line in the file it drew before.
+                                <Viewer
+                                  editor
+                                  key={`${currentWorkspace.id}:${openedPath(opened)}:${s.fileAt ?? "live"}`}
+                                  opened={opened}
+                                  reviewed={false}
+                                  {...viewerProps(
+                                    currentWorkspace,
+                                    pr.commits!.mergeBase,
+                                    s.fileAt,
+                                    openedPath(opened),
+                                  )}
                                 />
                               )}
-                            {!canvasView && view !== "files" && shownDiffs?.length === 0 && (
-                              <div
-                                className={cn(
-                                  "flex flex-1 flex-col items-center justify-center gap-3 p-4 text-center text-xs",
-                                  muted,
+                              {view === "files" && !showFile && (
+                                <Centered>Open a file from the sidebar or with ⇧⌘O</Centered>
+                              )}
+                              {view !== "files" && canvasView?.writing && !showFile && (
+                                <WritingViewNotice />
+                              )}
+                              {view === "sections" &&
+                                !showFile &&
+                                isGuideStale(canvasView, pr.commits?.mergeBase, pr.snapshot) && (
+                                  <GuideStaleNotice
+                                    key={currentWorkspace.id}
+                                    workspaceId={currentWorkspace.id}
+                                  />
                                 )}
-                              >
-                                {canvasFiles.length ? (
-                                  <>
-                                    <span>All {canvasFiles.length} files reviewed</span>
-                                  </>
-                                ) : (
-                                  "No changes"
-                                )}
-                              </div>
-                            )}
-                            {/* Pierre draws visible review lines; RetainedCanvas keeps each pane's geometry on tab switches. */}
-                            {view !== "files" &&
-                              diffDiffs &&
-                              shownDiffs &&
-                              (canvasView || shownDiffs.length > 0) && (
-                                <Virtualizer
-                                  style={{ overflowAnchor: "none" }}
-                                  key={`${currentWorkspace.id}:${viewId ?? "diff"}:${range?.base ?? pr.commits?.mergeBase}:${range?.head ?? "live"}`}
+                              {!canvasView && view !== "files" && shownDiffs?.length === 0 && (
+                                <div
                                   className={cn(
-                                    "min-h-0 flex-1 overflow-auto [scroll-padding-top:var(--review-content-start)] [scroll-padding-bottom:var(--review-content-start)]",
+                                    "flex flex-1 flex-col items-center justify-center gap-3 p-4 text-center text-xs",
+                                    muted,
                                   )}
-                                  // Keep spacing off the scrollport: its padding also offsets sticky file headers.
-                                  contentClassName="pt-[var(--review-content-start)] pb-[var(--review-content-end)]"
                                 >
-                                  {canvasView &&
-                                    !canvasView.sections.length &&
-                                    (!canvasView.guide || !diffDiffs.length) && (
-                                      <div className={cn("p-4 text-xs", muted)}>
-                                        Nothing in this view yet.
-                                      </div>
+                                  {canvasFiles.length ? (
+                                    <>
+                                      <span>All {canvasFiles.length} files reviewed</span>
+                                    </>
+                                  ) : (
+                                    "No changes"
+                                  )}
+                                </div>
+                              )}
+                              {/* Pierre draws visible review lines; RetainedCanvas keeps each pane's geometry on tab switches. */}
+                              {view !== "files" &&
+                                diffDiffs &&
+                                shownDiffs &&
+                                (canvasView || shownDiffs.length > 0) && (
+                                  <Virtualizer
+                                    style={{ overflowAnchor: "none" }}
+                                    key={`${currentWorkspace.id}:${viewId ?? "diff"}:${range?.base ?? pr.commits?.mergeBase}:${range?.head ?? "live"}`}
+                                    className={cn(
+                                      "min-h-0 flex-1 overflow-auto [scroll-padding-top:var(--review-content-start)] [scroll-padding-bottom:var(--review-content-start)]",
                                     )}
-                                  {(
-                                    sections ?? [
-                                      {
-                                        title: undefined,
-                                        muted: false,
-                                        files: diffDiffs,
-                                        parts: shownDiffs.map((d) => ({
-                                          kind: "code",
-                                          d,
-                                          muted: false,
-                                        })),
-                                      },
-                                    ]
-                                  ).map((x, i) => (
-                                    <section
-                                      key={i}
-                                      id={`view-section-${i}`}
-                                      className={cn(
-                                        x.muted && "opacity-60",
-                                        // A guide's explanation and cards share a row, with room between sections.
-                                        x.title !== undefined && "guide-section mb-12",
-                                        divider,
+                                    // Keep spacing off the scrollport: its padding also offsets sticky file headers.
+                                    contentClassName="pt-[var(--review-content-start)] pb-[var(--review-content-end)]"
+                                  >
+                                    {canvasView &&
+                                      !canvasView.sections.length &&
+                                      (!canvasView.guide || !diffDiffs.length) && (
+                                        <div className={cn("p-4 text-xs", muted)}>
+                                          Nothing in this view yet.
+                                        </div>
                                       )}
-                                    >
-                                      <ProseThreads
-                                        revealThread={s.thread}
-                                        revealVersion={threadPicks}
-                                        onThreadResolved={(id) => {
-                                          if (shown.current.thread === id)
-                                            void show({ thread: undefined });
-                                        }}
-                                        workspaceId={currentWorkspace.id}
-                                        canPost={currentWorkspace.prNumber !== null}
-                                        viewId={canvasView?.id ?? 0}
-                                        section={i}
-                                        entries={entries}
-                                        turns={turns}
-                                        onAsk={ask}
-                                        onAnswerPermission={answerPermission}
+                                    {(
+                                      sections ?? [
+                                        {
+                                          title: undefined,
+                                          muted: false,
+                                          files: diffDiffs,
+                                          parts: shownDiffs.map((d) => ({
+                                            kind: "code",
+                                            d,
+                                            muted: false,
+                                          })),
+                                        },
+                                      ]
+                                    ).map((x, i) => (
+                                      <section
+                                        key={i}
+                                        id={`view-section-${i}`}
+                                        className={cn(
+                                          x.muted && "opacity-60",
+                                          // A guide's explanation and cards share a row, with room between sections.
+                                          x.title !== undefined && "guide-section mb-12",
+                                          divider,
+                                        )}
                                       >
-                                        <div
-                                          className={cn(
-                                            x.title !== undefined && "guide-section-layout",
-                                            x.title !== undefined &&
-                                              x.files.length > 0 &&
-                                              guideDescriptionPosition === "beside" &&
-                                              "guide-section-with-code",
-                                            x.title !== undefined &&
-                                              x.files.length === 0 &&
-                                              "guide-section-prose-only",
-                                          )}
+                                        <ProseThreads
+                                          revealThread={s.thread}
+                                          revealVersion={threadPicks}
+                                          onThreadResolved={(id) => {
+                                            if (shown.current.thread === id)
+                                              void show({ thread: undefined });
+                                          }}
+                                          workspaceId={currentWorkspace.id}
+                                          canPost={currentWorkspace.prNumber !== null}
+                                          viewId={canvasView?.id ?? 0}
+                                          section={i}
+                                          entries={entries}
+                                          turns={turns}
+                                          onAsk={ask}
+                                          onAnswerPermission={answerPermission}
                                         >
-                                          {x.title !== undefined && (
-                                            <GuideExplanation>
-                                              <ViewSectionHeader
-                                                title={x.title}
-                                                position={
-                                                  x.title !== null && canvasView
-                                                    ? {
-                                                        index: i + 1,
-                                                        total: canvasView.sections.length,
-                                                      }
-                                                    : undefined
-                                                }
-                                                files={x.files.length}
-                                                reviewed={x.files.filter(isReviewed).length}
-                                                writing={!!canvasView?.writing}
-                                                onReviewedChange={(on) => markSection(x.files, on)}
-                                              />
+                                          <div
+                                            className={cn(
+                                              x.title !== undefined && "guide-section-layout",
+                                              x.title !== undefined &&
+                                                x.files.length > 0 &&
+                                                guideDescriptionPosition === "beside" &&
+                                                "guide-section-with-code",
+                                              x.title !== undefined &&
+                                                x.files.length === 0 &&
+                                                "guide-section-prose-only",
+                                            )}
+                                          >
+                                            {x.title !== undefined && (
+                                              <GuideExplanation>
+                                                <ViewSectionHeader
+                                                  title={x.title}
+                                                  position={
+                                                    x.title !== null && canvasView
+                                                      ? {
+                                                          index: i + 1,
+                                                          total: canvasView.sections.length,
+                                                        }
+                                                      : undefined
+                                                  }
+                                                  files={x.files.length}
+                                                  reviewed={x.files.filter(isReviewed).length}
+                                                  writing={!!canvasView?.writing}
+                                                  onReviewedChange={(on) =>
+                                                    markSection(x.files, on)
+                                                  }
+                                                />
+                                                {(x.parts as SectionPart[]).map(
+                                                  (p, j) =>
+                                                    p.kind === "prose" && (
+                                                      <ViewProse key={j} part={j}>
+                                                        {p.text}
+                                                      </ViewProse>
+                                                    ),
+                                                )}
+                                              </GuideExplanation>
+                                            )}
+                                            <div className="min-w-0">
                                               {(x.parts as SectionPart[]).map(
-                                                (p, j) =>
-                                                  p.kind === "prose" && (
-                                                    <ViewProse key={j} part={j}>
-                                                      {p.text}
-                                                    </ViewProse>
+                                                (p) =>
+                                                  p.kind === "code" &&
+                                                  isShown(p.d) && (
+                                                    <div
+                                                      key={openedPath(p.d)}
+                                                      id={`diff:${openedPath(p.d)}`}
+                                                      data-reviewed={isReviewed(p.d)}
+                                                      className={cn(
+                                                        p.muted && !x.muted && "opacity-60",
+                                                        reviewCard,
+                                                        x.title === undefined && reviewGutter,
+                                                        "mb-8 overflow-clip",
+                                                      )}
+                                                    >
+                                                      <Viewer
+                                                        stacked
+                                                        opened={p.d}
+                                                        reviewed={isReviewed(p.d)}
+                                                        collapsed={isCollapsed(p.d)}
+                                                        {...viewerProps(
+                                                          currentWorkspace,
+                                                          range?.base ?? pr.commits!.mergeBase,
+                                                          range?.head,
+                                                          openedPath(p.d),
+                                                        )}
+                                                      />
+                                                    </div>
                                                   ),
                                               )}
-                                            </GuideExplanation>
-                                          )}
-                                          <div className="min-w-0">
-                                            {(x.parts as SectionPart[]).map(
-                                              (p) =>
-                                                p.kind === "code" &&
-                                                isShown(p.d) && (
-                                                  <div
-                                                    key={openedPath(p.d)}
-                                                    id={`diff:${openedPath(p.d)}`}
-                                                    data-reviewed={isReviewed(p.d)}
-                                                    className={cn(
-                                                      p.muted && !x.muted && "opacity-60",
-                                                      reviewCard,
-                                                      x.title === undefined && reviewGutter,
-                                                      "mb-8 overflow-clip",
-                                                    )}
-                                                  >
-                                                    <Viewer
-                                                      stacked
-                                                      opened={p.d}
-                                                      reviewed={isReviewed(p.d)}
-                                                      collapsed={isCollapsed(p.d)}
-                                                      {...viewerProps(
-                                                        currentWorkspace,
-                                                        range?.base ?? pr.commits!.mergeBase,
-                                                        range?.head,
-                                                        openedPath(p.d),
-                                                      )}
-                                                    />
-                                                  </div>
-                                                ),
-                                            )}
+                                            </div>
                                           </div>
-                                        </div>
-                                      </ProseThreads>
-                                    </section>
-                                  ))}
-                                </Virtualizer>
-                              )}
-                          </>
-                        )}
-                      </div>
-                    </RetainedCanvas>
-                  </PreserveReviewScroll>
-                )}
-                <FloatingReviewButton
-                  disabled={!canSubmitReview}
-                  count={reviewThreads.length}
-                  onPress={submitReview}
-                />
+                                        </ProseThreads>
+                                      </section>
+                                    ))}
+                                  </Virtualizer>
+                                )}
+                            </>
+                          )}
+                        </div>
+                      </RetainedCanvas>
+                    </PreserveReviewScroll>
+                  )}
+                </div>
               </div>
-            </div>
+            )}
+          </div>
+          {currentWorkspace && agentsOpen && (
+            <>
+              <Splitter fromEnd min={240} max={800} onResize={setAgentsWidth} />
+              <div
+                onPointerDownCapture={() => activateFindPane("chat")}
+                onFocusCapture={() => activateFindPane("chat")}
+                style={{ width: agentsWidth }}
+                className={cn(
+                  "flex min-w-60 flex-col border-l pt-[var(--ui-toolbar-height)]",
+                  divider,
+                )}
+              >
+                <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                  <Agents
+                    key={currentWorkspace.id}
+                    workspace={currentWorkspace}
+                    onViewThread={viewThread}
+                  />
+                </div>
+              </div>
+            </>
           )}
         </div>
-        {currentWorkspace && agentsOpen && (
-          <>
-            <Splitter fromEnd min={240} max={800} onResize={setAgentsWidth} />
-            <div
-              onPointerDownCapture={() => activateFindPane("chat")}
-              onFocusCapture={() => activateFindPane("chat")}
-              style={{ width: agentsWidth }}
-              className={cn(
-                "flex min-w-60 flex-col border-l pt-[var(--ui-toolbar-height)]",
-                divider,
-              )}
-            >
-              <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-                <Agents
-                  key={currentWorkspace.id}
-                  workspace={currentWorkspace}
-                  onViewThread={viewThread}
-                />
-              </div>
-            </div>
-          </>
-        )}
       </div>
     </div>
   );
@@ -2163,6 +2230,21 @@ function GuideStaleNotice({ workspaceId }: { workspaceId: number }) {
         onRefresh={() => window.coxswain.regenerateGuide(workspaceId)}
         onEnableAutomatic={() => window.coxswain.setAutoUpdate(workspaceId, true)}
       />
+    </div>
+  );
+}
+
+function WorkspaceLoading() {
+  return (
+    <div className="review-canvas flex flex-1 bg-neutral-50 dark:bg-neutral-950">
+      <Centered>
+        <span
+          role="status"
+          className="flex items-center gap-2 transition-opacity delay-100 duration-75 starting:opacity-0"
+        >
+          <SpinnerIcon /> Loading workspace…
+        </span>
+      </Centered>
     </div>
   );
 }
@@ -2297,33 +2379,5 @@ function UpdateGuideDialog({ workspaceId, onClose }: { workspaceId: number; onCl
         </Button>
       </DialogFooter>
     </Dialog>
-  );
-}
-
-function FloatingReviewButton({
-  disabled,
-  count,
-  onPress,
-}: {
-  disabled: boolean;
-  count: number;
-  onPress: () => void;
-}) {
-  const occluded = useNativeOcclusion();
-  if (occluded) return null;
-  const label = count ? `Submit Review (${count})` : "Submit Review";
-  return (
-    <div className="absolute right-3 bottom-3 z-40 w-40">
-      <NativeToolbar compact controls={[{ id: "submit-review", label, disabled, onPress }]}>
-        <Button
-          variant="primary"
-          className="min-h-8 w-full rounded-xl px-3 py-1 text-xs shadow-lg"
-          disabled={disabled}
-          onClick={onPress}
-        >
-          {label}
-        </Button>
-      </NativeToolbar>
-    </div>
   );
 }

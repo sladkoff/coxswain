@@ -12,15 +12,25 @@ type Props = {
   projects: Project[];
   current: Project | undefined;
   // A native dialog to open at once (the command palette's Add Local Repository… and New Project…).
-  start: "add-local" | "create" | null;
+  start?: "add-local" | "create" | null;
   onSelect: (projectId: number) => void;
-  onAdded: () => void; // a project was added and made current
-  onClose: () => void;
 };
+
+export function Projects({ onClose, ...props }: Props & { onClose: () => void }) {
+  return (
+    <Dialog
+      title="Open a project"
+      subtitle="One of yours, a repository on this Mac, a new one, or any GitHub repository you can see"
+      onClose={onClose}
+    >
+      <ProjectBrowser {...props} />
+    </Dialog>
+  );
+}
 
 // Open a project: Add Local Repository… and New Project… (ADR 0040), the user's projects, then every GitHub repository
 // they can see, most recently pushed first.
-export function Projects({ projects, current, start, onSelect, onAdded, onClose }: Props) {
+export function ProjectBrowser({ projects, current, start, onSelect }: Props) {
   const [repos, setRepos] = useState<Repo[]>([]);
   const [page, setPage] = useState(0); // last page loaded
   const [hasMore, setHasMore] = useState(true);
@@ -45,7 +55,8 @@ export function Projects({ projects, current, start, onSelect, onAdded, onClose 
   const add = async (added: Promise<Project | null>) => {
     setError(null);
     try {
-      if (await added) onAdded();
+      const project = await added;
+      if (project) onSelect(project.id);
     } catch (err) {
       // An IPC rejection carries the core's message after Electron's own prefix.
       setError(
@@ -71,11 +82,7 @@ export function Projects({ projects, current, start, onSelect, onAdded, onClose 
     : repos;
 
   return (
-    <Dialog
-      title="Open a project"
-      subtitle="One of yours, a repository on this Mac, a new one, or any GitHub repository you can see"
-      onClose={onClose}
-    >
+    <>
       <SearchField
         autoFocus
         value={query}
@@ -138,7 +145,7 @@ export function Projects({ projects, current, start, onSelect, onAdded, onClose 
           </div>
         )}
       </div>
-    </Dialog>
+    </>
   );
 }
 

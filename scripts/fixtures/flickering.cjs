@@ -91,6 +91,9 @@ let finish;
 let finishId;
 window.fixture = {
   action: (id) => emit("action", id),
+  settingsChanged: () => emit("changed", { what: "settings" }),
+  workspacesChanged: () => emit("changed", { what: "workspaces" }),
+  githubChanged: (workspaceId) => emit("changed", { what: "github", workspaceId }),
   update,
   finish: () => {
     update(finishId, { running: false, permission: null });
@@ -120,8 +123,10 @@ window.coxswain = {
   checkSetup: () => delay({ problems: [] }),
   listProjects: () => delay([{ id: 1, owner: "fixture", name: "flickering" }]),
   listWorkspaces: () => delay(workspaces),
+  listPullRequests: () => delay({ status: "ok", pulls: [] }),
   openWorkspace: () => delay(),
   cloneProject: () => delay({ status: "ok" }),
+  getQueueSnapshot: async () => ({}),
   listPullRequestTitles: () => delay({ status: "ok", pulls: [] }),
   setNavigation: () => {},
   openedBefore: (id) => delay({ status: "ok", head: `head-${id}`, mergeBase: "base" }),

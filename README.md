@@ -38,13 +38,11 @@ to.
 - **Threads with the agent.** Comment on lines of a diff, or on a passage of a view. A comment is a note, or a
   question the agent answers in the thread, right between the lines it's about; carry on the conversation there.
   Ask for a review and the agent leaves its findings as threads too.
-- **Comments become agent work.** _Send all to agent_ and it implements your notes in the PR's worktree; its changes
-  show up in the same diff, next to the PR's own. Or _Copy as prompt_ and paste them into any other agent.
 - **Comments and agent threads, kept apart.** A comment thread is what you say to the PR's author; an agent thread is
-  for exploring or changing the code with the agent. _Submit Review_ posts your comments to GitHub as you wrote them,
-  in one review, or sends them to the agent; an agent thread becomes a comment with _Summarize as Comment_, which you
+  for exploring or changing the code with the agent. Use _Post to GitHub_ inline to share a comment, or
+  turn an agent thread into a comment with _Summarize as Comment_, which you
   edit first.
-- **GitHub, both ways.** The PR's review threads show between the lines next to yours, and your review goes back as
+- **GitHub, both ways.** The PR's review threads show between the lines next to yours, and your comments go back as
   replies, resolves and comments on the lines. The PR panel has the description, conversation, checks, reviewers,
   labels and the merge button; a failing check goes to the agent with its log.
 - **Every agent turn is a diff.** Each turn that changed the worktree is listed under _Turns_, next to _Commits_, so

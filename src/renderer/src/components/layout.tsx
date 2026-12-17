@@ -53,7 +53,7 @@ function ScreenHeader({ title, onClose }: { title: string; onClose: () => void }
 // click outside closes it. The backdrop takes the window's drag regions, so a click on it over a title bar closes too.
 export function Dialog(props: {
   title: string;
-  subtitle?: string;
+  subtitle?: ReactNode;
   wide?: boolean;
   minimal?: boolean;
   className?: string;

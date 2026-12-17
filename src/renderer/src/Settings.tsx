@@ -19,7 +19,14 @@ import { ErrorText, ProblemMessage } from "./components/text";
 import { core } from "./queries";
 import { GuideRunOptions } from "./components/GuideRunOptions";
 
-const settingsSections = ["Appearance", "Accounts", "Connections", "Guides", "About"] as const;
+const settingsSections = [
+  "Appearance",
+  "Accounts",
+  "Repositories",
+  "Connections",
+  "Guides",
+  "About",
+] as const;
 type SettingsSection = (typeof settingsSections)[number];
 
 const sectionHeading = "mb-3 text-sm font-semibold leading-5";
@@ -28,10 +35,12 @@ const helpText = cn("max-w-[80ch] text-xs leading-5", muted);
 // Ask the installed agent for models using the open workspace.
 export function Settings({
   onClose,
+  repositories,
   workspaceId,
   embedded = false,
 }: {
   onClose: () => void;
+  repositories: ReactNode;
   workspaceId?: number;
   embedded?: boolean;
 }) {
@@ -77,6 +86,9 @@ export function Settings({
           )}
         </Card>
       </>
+    ),
+    Repositories: section === "Repositories" && (
+      <Card className="overflow-hidden p-0">{repositories}</Card>
     ),
     Connections: <ImplementationConnections />,
     Guides: (

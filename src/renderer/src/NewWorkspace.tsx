@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type FormEvent, useState } from "react";
 import type { PullRequest } from "../../core/github";
 import type { Project } from "../../core/projects";
+import type { Workspace } from "../../core/workspaces";
 import { Button } from "./components/button";
 import { ChevronDownIcon, GitBranchIcon, GitPullRequestIcon } from "./components/icons";
 import { Dialog, ListHeading, ListRow, ProblemCard, SearchField } from "./components/layout";
@@ -11,25 +12,27 @@ import { ago, gitHubOf, projectLabel } from "./format";
 import { core } from "./queries";
 
 type Props = {
-  project: Project;
-  openPrNumbers: number[]; // PRs that already have a workspace
-  openBranches: string[]; // branches that already have one
-  onSelect: (pull: PullRequest) => void;
+  projects: Project[];
+  current: Project;
+  workspaces: Workspace[];
+  onSelect: (projectId: number, pull: PullRequest) => void;
   // A workspace on a branch (ADR 0028); rejects with the reason if git won't take the name.
-  onBranch: (branch: string, baseBranch: string) => Promise<void>;
+  onBranch: (projectId: number, branch: string, baseBranch: string) => Promise<void>;
   onClose: () => void;
 };
 
 // A new workspace from one search field: it finds the repository's open PRs and its branches on GitHub, and offers to
 // create the name typed as a new branch (spaces become dashes), from the default branch unless another is picked.
 export function NewWorkspace({
-  project,
-  openPrNumbers,
-  openBranches,
+  projects,
+  current,
+  workspaces,
   onSelect,
   onBranch,
   onClose,
 }: Props) {
+  const [project, setProject] = useState(current);
+  const existing = workspaces.filter((w) => w.projectId === project.id);
   // ADR 0040: a project not on GitHub has branches only.
   const repo = gitHubOf(project);
   const pullsQuery = useQuery({
@@ -60,7 +63,7 @@ export function NewWorkspace({
   const start = async (branch: string) => {
     if (!base) return;
     try {
-      await onBranch(branch, base);
+      await onBranch(project.id, branch, base);
     } catch (err) {
       // An IPC rejection carries the core's message after Electron's own prefix.
       setError(
@@ -78,7 +81,33 @@ export function NewWorkspace({
   );
   const loading = (repo && !pullsQuery.data) || !branchesQuery.data;
   return (
-    <Dialog title="New workspace" subtitle={projectLabel(project)} onClose={onClose}>
+    <Dialog
+      title="New workspace"
+      subtitle={
+        projects.length === 1 ? (
+          projectLabel(project)
+        ) : (
+          <Button
+            className="flex max-w-full items-center gap-2 text-xs"
+            aria-label="Choose repository"
+            onClick={async () => {
+              const i = await window.coxswain.showPickMenu(
+                projects.map(projectLabel),
+                projects.findIndex((p) => p.id === project.id),
+              );
+              if (!projects[i] || projects[i].id === project.id) return;
+              setProject(projects[i]);
+              setPicked(undefined);
+              setError(null);
+            }}
+          >
+            <span className="truncate">{projectLabel(project)}</span>
+            <ChevronDownIcon />
+          </Button>
+        )
+      }
+      onClose={onClose}
+    >
       <form onSubmit={submit} className="contents">
         <SearchField
           autoFocus
@@ -134,7 +163,11 @@ export function NewWorkspace({
       <div className="min-h-0 flex-1 overflow-y-auto p-2 pt-0">
         {shownPulls.length > 0 && <ListHeading>PULL REQUESTS</ListHeading>}
         {shownPulls.map((p) => (
-          <ListRow key={p.number} className="flex items-start gap-2.5" onClick={() => onSelect(p)}>
+          <ListRow
+            key={p.number}
+            className="flex items-start gap-2.5"
+            onClick={() => onSelect(project.id, p)}
+          >
             <span
               title={p.draft ? "Draft" : "Open"}
               className={cn(
@@ -147,7 +180,7 @@ export function NewWorkspace({
             <span className="flex min-w-0 flex-1 flex-col">
               <span className="flex items-center gap-2">
                 <span className="truncate font-medium">{p.title}</span>
-                {openPrNumbers.includes(p.number) && <Badge>Has a workspace</Badge>}
+                {existing.some((w) => w.prNumber === p.number) && <Badge>Has a workspace</Badge>}
               </span>
               <span className={cn("truncate font-mono text-[11px]", muted)}>
                 #{p.number} · {p.author} · {p.headRef}
@@ -171,7 +204,7 @@ export function NewWorkspace({
             </span>
             <span className="min-w-0 flex-1 truncate font-mono text-[12px]">{b}</span>
             {b === base && !picked && <Badge>Default</Badge>}
-            {openBranches.includes(b) && <Badge>Has a workspace</Badge>}
+            {existing.some((w) => w.branch === b) && <Badge>Has a workspace</Badge>}
           </ListRow>
         ))}
         {loading && <Empty>Loading…</Empty>}

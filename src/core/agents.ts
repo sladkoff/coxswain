@@ -66,10 +66,8 @@ export type SentComment = { threadId: number; where: string; body: string };
 const commentHeader = /^\[Comment on (.+) · thread #(\d+)\]\n/;
 export const formatComment = (c: SentComment, context: string) =>
   `[Comment on ${c.where} · thread #${c.threadId}]\n${c.body}${context ? `\n\n---\n${context}` : ""}`;
-// A whole review sent at once, likewise known by its header line.
+// Recognize past bulk reviews in saved transcripts.
 const reviewHeader = /^\[Review · (\d+) threads?\]\n/;
-export const formatReview = (threads: number, body: string) =>
-  `[Review · ${threads} thread${threads === 1 ? "" : "s"}]\n${body}`;
 
 // A failed check sent from the PR panel (ADR 0037), likewise.
 const checkHeader = /^\[Check · (.+) failed\]\n/;

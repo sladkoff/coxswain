@@ -32,8 +32,8 @@ apps.
    itself. Where a write is small and certain (Reviewed toggled, a new workspace selected at once), the UI may update
    the cache right away and put it back if the call fails; the core's event still follows.
 3. **One map says what a change makes stale** (`affects` in `queries.ts`): for each kind of change, the reads it
-   affects, in the workspace it happened in, or in all of them for a change outside one or for a read keyed by
-   something else (the sidebar's PR titles). A new read or a new write updates the map, not the screens.
+   affects, in the workspace it happened in, or in all of them for a change outside one. The PR queue tags each
+   repository batch with its workspace IDs so only the affected batch refreshes. A new read or write updates the map, not the screens.
 4. **Streams stay events.** The core's versioned agent-session snapshots arrive through `agents:state`, coalesced
    over 16 ms, and update the query cache for every session, even when its pane is absent. A delayed query response
    cannot overwrite a newer revision. Inline question replies keep their own events; `changed` still follows when
@@ -49,7 +49,8 @@ apps.
      `staleTime` of a minute, refetched when the window gets focus. Focus is the window's `focus` and `blur`
      (`focusManager`), not TanStack's default of the page being hidden.
 6. **A refetch never blanks what's shown.** A query whose key changes with what's listed keeps showing the last list
-   until the new one is in (`placeholderData`); a GitHub read that fails offline or signed out keeps what it read
+   until the new one is in. The queue keeps the last result per workspace and PR when a batch omits it or GitHub is
+   still recalculating a known blocker. A GitHub read that fails offline or signed out keeps what it read
    before, whether the core keeps it (the workspace's) or the UI does (the project's lists).
 7. **Nothing is persisted in the renderer.** The cache lives only while the window does (ADR 0005).
 

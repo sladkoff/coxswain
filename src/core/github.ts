@@ -31,9 +31,14 @@ export type PullRequest = {
 
 export type PullRequestList = { status: "ok"; pulls: PullRequest[] } | GitHubProblem;
 
-// What workspace tabs show of a PR: its title, creator and status.
+// Metadata for the PR queue, including closed and merged workspaces.
 export type PullRequestTitle = {
+  id: string;
+  head: string;
+  viewer: string;
+  viewerApproved: boolean;
   number: number;
+  headRef: string;
   title: string;
   author: string | null;
   state: "open" | "merged" | "closed";
@@ -41,7 +46,21 @@ export type PullRequestTitle = {
   approved: boolean;
   conflicting: boolean;
   failing: boolean;
+  requestedAt: string | null;
+  mergeState: MergeState;
+  pending: boolean;
+  reviewDecision: ReviewDecision;
 };
+type MergeState =
+  | "BEHIND"
+  | "BLOCKED"
+  | "CLEAN"
+  | "DIRTY"
+  | "DRAFT"
+  | "HAS_HOOKS"
+  | "UNKNOWN"
+  | "UNSTABLE";
+type ReviewDecision = "APPROVED" | "CHANGES_REQUESTED" | "REVIEW_REQUIRED" | null;
 export type PullRequestTitles = { status: "ok"; pulls: PullRequestTitle[] } | GitHubProblem;
 
 export type RepoPage = { status: "ok"; repos: Repo[]; hasMore: boolean } | GitHubProblem;
@@ -112,28 +131,32 @@ export function listRepos(page: number): Promise<RepoPage> {
 }
 
 // Open PRs of one repository, most recently updated first.
-// ponytail: first 100 only; page like listRepos if a repository has more open PRs than that.
 export function listPullRequests(owner: string, name: string): Promise<PullRequestList> {
   return withGitHub(async (octokit) => {
-    const { data } = await octokit.request("GET /repos/{owner}/{repo}/pulls", {
-      owner,
-      repo: name,
-      state: "open",
-      sort: "updated",
-      direction: "desc",
-      per_page: 100,
-    });
-    return {
-      status: "ok",
-      pulls: data.map((p) => ({
-        number: p.number,
-        title: p.title,
-        author: p.user?.login ?? null,
-        headRef: p.head.ref,
-        draft: p.draft ?? false,
-        updatedAt: p.updated_at,
-      })),
-    };
+    const pulls: PullRequest[] = [];
+    for (let page = 1; ; page++) {
+      const { data, headers } = await octokit.request("GET /repos/{owner}/{repo}/pulls", {
+        owner,
+        repo: name,
+        page,
+        state: "open",
+        sort: "updated",
+        direction: "desc",
+        per_page: 100,
+      });
+      pulls.push(
+        ...data.map((p) => ({
+          number: p.number,
+          title: p.title,
+          author: p.user?.login ?? null,
+          headRef: p.head.ref,
+          draft: p.draft ?? false,
+          updatedAt: p.updated_at,
+        })),
+      );
+      if (!headers.link?.includes('rel="next"')) break;
+    }
+    return { status: "ok", pulls };
   });
 }
 
@@ -146,29 +169,43 @@ export function listPullRequestTitles(
 ): Promise<PullRequestTitles> {
   return withGitHub(async (octokit) => {
     if (!numbers.length) return { status: "ok", pulls: [] };
+    // ponytail: paginate if a viewer's request predates the last 100 request events on one PR.
     const fields = numbers
       .map(
         (n) =>
-          `pr${n}: pullRequest(number: ${Math.trunc(n)}) { number title author { login } state isDraft reviewDecision mergeable latestReviews(first: 100) { nodes { state } } commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } }`,
+          `pr${n}: pullRequest(number: ${Math.trunc(n)}) {
+            id number title headRefName headRefOid author { login } state isDraft reviewDecision mergeable mergeStateStatus
+            timelineItems(last: 100, itemTypes: [REVIEW_REQUESTED_EVENT]) {
+              nodes { ... on ReviewRequestedEvent { createdAt requestedReviewer { ... on User { id } } } }
+            }
+            latestReviews(first: 100) { nodes { state author { login } } }
+            commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+          }`,
       )
       .join("\n");
     type Found = {
+      id: string;
+      headRefOid: string;
       number: number;
+      headRefName: string;
       title: string;
       author: { login: string } | null;
       state: "OPEN" | "MERGED" | "CLOSED";
       isDraft: boolean;
-      reviewDecision: "APPROVED" | "CHANGES_REQUESTED" | "REVIEW_REQUIRED" | null;
+      reviewDecision: ReviewDecision;
+      mergeStateStatus: MergeState;
+      timelineItems: { nodes: { createdAt: string; requestedReviewer: { id?: string } | null }[] };
       latestReviews: {
         nodes: {
+          author: { login: string } | null;
           state: "APPROVED" | "CHANGES_REQUESTED" | "COMMENTED" | "DISMISSED" | "PENDING";
         }[];
       };
       mergeable: "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
       commits: { nodes: { commit: { statusCheckRollup: { state: StatusState } | null } }[] };
     } | null;
-    type Data = { repository: Record<string, Found> };
-    const query = `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${fields} } }`;
+    type Data = { viewer: { id: string; login: string }; repository: Record<string, Found> };
+    const query = `query($owner: String!, $name: String!) { viewer { id login } repository(owner: $owner, name: $name) { ${fields} } }`;
     // A number that isn't a PR fails only its own field: GraphQL answers the others next to the error.
     const data = await octokit.graphql<Data>(query, { owner, name }).catch((e: { data?: Data }) => {
       if (e.data?.repository) return e.data;
@@ -180,11 +217,27 @@ export function listPullRequestTitles(
         p
           ? [
               {
+                id: p.id,
+                head: p.headRefOid,
+                viewer: data.viewer.login,
+                viewerApproved: p.latestReviews.nodes.some(
+                  (r) => r.author?.login === data.viewer.login && r.state === "APPROVED",
+                ),
                 number: p.number,
+                headRef: p.headRefName,
                 title: p.title,
                 author: p.author?.login ?? null,
                 state: p.state.toLowerCase() as PullRequestTitle["state"],
                 draft: p.isDraft,
+                requestedAt:
+                  p.timelineItems.nodes.findLast(
+                    (event) => event.requestedReviewer?.id === data.viewer.id,
+                  )?.createdAt ?? null,
+                mergeState: p.mergeStateStatus,
+                reviewDecision: p.reviewDecision,
+                pending: ["EXPECTED", "PENDING"].includes(
+                  p.commits.nodes[0]?.commit.statusCheckRollup?.state ?? "",
+                ),
                 approved:
                   p.reviewDecision === "APPROVED" ||
                   (p.reviewDecision === null &&

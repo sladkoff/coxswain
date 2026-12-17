@@ -1,3 +1,4 @@
+import { sql } from "kysely";
 import type { Db } from "./db";
 import { emit } from "./events.ts";
 
@@ -35,8 +36,14 @@ export function listWorkspaces(db: Db, projectId: number): Promise<Workspace[]> 
 
 const now = () => new Date().toISOString();
 
+// SQLite can reuse a deleted rowid. Router history and outstanding agent work still carry that ID.
+export const nextWorkspaceId = sql<number>`(select max(coalesce(max(id), 0),
+  coalesce((select cast(value as integer) from settings where key = 'workspace.last-removed'), 0)) + 1 from workspaces)`;
+
 // Makes a workspace the current one.
 export async function openWorkspace(db: Db, workspaceId: number): Promise<void> {
+  // A workspace hidden by an earlier version can still be opened from the palette.
+  await db.deleteFrom("settings").where("key", "=", tabKey(workspaceId)).execute();
   await db
     .updateTable("workspaces")
     .set({ last_opened_at: now() })
@@ -69,7 +76,12 @@ export async function openPullRequestWorkspace(
     onBranch ??
     (await db
       .insertInto("workspaces")
-      .values({ project_id: projectId, pr_number: prNumber, last_opened_at: now() })
+      .values({
+        id: nextWorkspaceId,
+        project_id: projectId,
+        pr_number: prNumber,
+        last_opened_at: now(),
+      })
       .onConflict((oc) =>
         oc
           .columns(["project_id", "pr_number"])
@@ -107,6 +119,7 @@ export async function openBranchWorkspace(
   const workspace = await db
     .insertInto("workspaces")
     .values({
+      id: nextWorkspaceId,
       project_id: projectId,
       branch,
       base_branch: baseBranch,
@@ -153,37 +166,52 @@ export async function getWorkspaceRepo(db: Db, workspaceId: number) {
   return row;
 }
 
-// Takes the workspace out of the sidebar, with its entries, reviewed files and agent sessions (the cascade). The
-// worktree stays on disk; adding the PR or branch again adopts it (git.ts).
+// A closed PR must not immediately return through review discovery.
 export const dismissedPullRequestKey = (projectId: number, prNumber: number) =>
   `review-request.dismissed.${projectId}.${prNumber}`;
 
 export async function removeWorkspace(db: Db, workspaceId: number): Promise<void> {
-  const workspace = await db
-    .selectFrom("workspaces")
-    .select(["project_id", "pr_number"])
-    .where("id", "=", workspaceId)
-    .executeTakeFirst();
-  if (workspace?.pr_number != null) {
+  await db.transaction().execute(async (db) => {
+    const workspace = await db
+      .selectFrom("workspaces")
+      .select(["project_id", "pr_number"])
+      .where("id", "=", workspaceId)
+      .executeTakeFirst();
+    if (workspace?.pr_number != null) {
+      await db
+        .insertInto("settings")
+        .values({
+          key: dismissedPullRequestKey(workspace.project_id, workspace.pr_number),
+          value: "true",
+        })
+        .onConflict((oc) => oc.column("key").doNothing())
+        .execute();
+    }
     await db
       .insertInto("settings")
-      .values({
-        key: dismissedPullRequestKey(workspace.project_id, workspace.pr_number),
-        value: "true",
-      })
-      .onConflict((oc) => oc.column("key").doNothing())
+      .values({ key: "workspace.last-removed", value: String(workspaceId) })
+      .onConflict((oc) =>
+        oc
+          .column("key")
+          .doUpdateSet({ value: sql<string>`max(cast(value as integer), ${workspaceId})` }),
+      )
       .execute();
-  }
-  await db.deleteFrom("settings").where("key", "=", tabKey(workspaceId)).execute();
-  await db
-    .deleteFrom("settings")
-    .where("key", "=", `workspace.auto-update.${workspaceId}`)
-    .execute();
-  await db.deleteFrom("workspaces").where("id", "=", workspaceId).execute();
+    await db
+      .deleteFrom("settings")
+      .where("key", "in", [
+        tabKey(workspaceId),
+        `queue.status.${workspaceId}`,
+        `workspace.auto-update.${workspaceId}`,
+        `guides.instructions.${workspaceId}`,
+        `review.change-baselines.${workspaceId}`,
+      ])
+      .execute();
+    await db.deleteFrom("workspaces").where("id", "=", workspaceId).execute();
+  });
   emit({ what: "workspaces" });
 }
 
-// Per-workspace preferences avoid lost updates when two windows close different tabs.
+// Only earlier versions closed a tab without deleting the workspace.
 const tabKey = (id: number) => `workspace-tab.closed.${id}`;
 export async function getClosedWorkspaceTabs(db: Db): Promise<number[]> {
   const rows = await db
@@ -195,26 +223,6 @@ export async function getClosedWorkspaceTabs(db: Db): Promise<number[]> {
     const suffix = key.slice("workspace-tab.closed.".length);
     return /^\d+$/.test(suffix) ? [Number(suffix)] : [];
   });
-}
-export async function setWorkspaceTabOpen(
-  db: Db,
-  workspaceId: number,
-  open: boolean,
-): Promise<void> {
-  const exists = await db
-    .selectFrom("workspaces")
-    .select("id")
-    .where("id", "=", workspaceId)
-    .executeTakeFirst();
-  if (!exists) return;
-  if (open) await db.deleteFrom("settings").where("key", "=", tabKey(workspaceId)).execute();
-  else
-    await db
-      .insertInto("settings")
-      .values({ key: tabKey(workspaceId), value: "closed" })
-      .onConflict((conflict) => conflict.column("key").doNothing())
-      .execute();
-  emit({ what: "workspaces" });
 }
 
 // Workspace-specific preferences survive restarts; absence means the default is enabled.

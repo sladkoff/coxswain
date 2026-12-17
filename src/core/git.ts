@@ -5,7 +5,15 @@ import { readFile } from "node:fs/promises";
 import { execFile, spawn } from "node:child_process";
 import { match } from "ts-pattern";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import type { Db } from "./db";
@@ -20,6 +28,8 @@ import { addLocalProject, getProject, gitHubRepo, type Project } from "./project
 import { snapshotOf } from "./snapshot.ts";
 import {
   getWorkspaceRepo,
+  listWorkspaces,
+  removeWorkspace,
   setWorkspacePullRequest,
   getAutoUpdate,
   setAutoUpdate,
@@ -243,9 +253,51 @@ export async function openedBefore(db: Db, workspaceId: number): Promise<Worktre
   return { status: "ok", ...last, notice: null };
 }
 
+// A fetch started before Close must not recreate the worktree after its history is gone.
+const worktreeWrites = new Map<number, Promise<void>>();
+async function withWorktreeWrite<T>(id: number, write: () => Promise<T>) {
+  const previous = worktreeWrites.get(id);
+  const next = Promise.withResolvers<void>();
+  worktreeWrites.set(id, next.promise);
+  try {
+    await previous;
+    return await write();
+  } finally {
+    next.resolve();
+    if (worktreeWrites.get(id) === next.promise) worktreeWrites.delete(id);
+  }
+}
+
+export function closeWorkspace(db: Db, workspaceId: number) {
+  return withWorktreeWrite(workspaceId, async () => {
+    const w = await getWorkspaceRepo(db, workspaceId);
+    const path = worktreePath(w, w);
+    const repo = repoPath(w);
+    if (existsSync(path)) {
+      const siblings = await listWorkspaces(db, w.projectId);
+      if (siblings.some((s) => s.id !== workspaceId && worktreePath(w, s) === path))
+        throw new GitError("Another workspace uses this worktree.");
+      if (
+        !path.startsWith(`${root}/worktrees/`) ||
+        realpathSync(path) !== path ||
+        !(await worktreeList(repo)).slice(1).some((tree) => tree.path === path)
+      )
+        throw new GitError(`Not a dedicated coxswain worktree: ${path}`);
+      // Git refuses dirty or locked worktrees. Never force removal or delete the branch.
+      await git(repo, ["worktree", "remove", path]);
+    }
+    lastOpened.delete(workspaceId);
+    await removeWorkspace(db, workspaceId);
+  });
+}
+
+export function openWorktree(db: Db, workspaceId: number, manual = false) {
+  return withWorktreeWrite(workspaceId, () => prepareWorktree(db, workspaceId, manual));
+}
+
 // Makes sure the workspace's worktree exists and is on its latest head on GitHub, then says what its diff is against.
 // Talks to GitHub and fetches, so it takes a second or more; show openedBefore meanwhile.
-export async function openWorktree(
+async function prepareWorktree(
   db: Db,
   workspaceId: number,
   manual = false,
@@ -560,7 +612,7 @@ export async function pinRevision(
   return sha;
 }
 
-// The merge base the workspace was last opened on, for the core's own reads of the live diff (Submit Review).
+// The merge base the workspace was last opened on, for the core's own reads of the live diff.
 export const currentMergeBase = (workspaceId: number) => lastOpened.get(workspaceId)?.mergeBase;
 // … and what was on GitHub then (ADR 0028): what comments are posted against (ADR 0037).
 export const currentHead = (workspaceId: number) => lastOpened.get(workspaceId)?.head;
@@ -629,15 +681,22 @@ export function listChangedFiles(
     if (head !== undefined && !isCommit(head)) throw new GitError(`Not a commit: ${head}`);
     const path = await openedWorktree(db, workspaceId);
     const range = head ? [mergeBase, head] : [mergeBase];
-    const [names, counts, untracked] = await Promise.all([
-      gitText(path, ["diff", "-M", "-z", "--name-status", ...range]),
-      gitText(path, ["diff", "-M", "-z", "--numstat", ...range]),
-      head ? "" : gitText(path, ["ls-files", "-z", "--others", "--exclude-standard"]),
-    ]);
-    return {
-      status: "ok" as const,
-      files: parseChanges(names, counts, untracked, (p) => countLines(join(path, p))),
+    const read = async () => {
+      const [names, counts, untracked] = await Promise.all([
+        gitText(path, ["diff", "-M", "-z", "--name-status", ...range]),
+        gitText(path, ["diff", "-M", "-z", "--numstat", ...range]),
+        head ? "" : gitText(path, ["ls-files", "-z", "--others", "--exclude-standard"]),
+      ]);
+      return {
+        status: "ok" as const,
+        files: parseChanges(names, counts, untracked, (p) => countLines(join(path, p))),
+      };
     };
+    // The Guide and changed-since-review check ask for the same pinned diff concurrently.
+    // Never share a live read across a worktree change.
+    return head
+      ? fileReads.run(`changes:${path}\0${mergeBase}\0${head}`, "interactive", read)
+      : read();
   });
 }
 

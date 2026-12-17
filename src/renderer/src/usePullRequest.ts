@@ -4,9 +4,11 @@ import type { ChangedFile, GitProblem } from "../../core/git";
 import type { GitHubProblem, PullRequestDetails } from "../../core/github";
 import type { View } from "../../core/views";
 import type { Workspace } from "../../core/workspaces";
+import type { PaneTab } from "./CanvasBar";
 import { core } from "./queries";
 
 export type PullRequestData = {
+  openedHead: string | undefined;
   changed: ChangedFile[] | null;
   // head: what's on GitHub, the PR's head or the branch's (the merge base until it's pushed; ADR 0028).
   commits: { head: string; mergeBase: string } | null;
@@ -27,6 +29,7 @@ export type PullRequestData = {
 // worktree after an agent turn or when HEAD moves, what's on GitHub when its check found something new (ADR 0030).
 export function usePullRequest(
   workspace: Workspace | undefined,
+  view: PaneTab,
   pinnedGuide?: Pick<View, "base" | "head">,
 ): PullRequestData {
   const id = workspace?.id ?? 0;
@@ -59,7 +62,7 @@ export function usePullRequest(
   }).data;
   const local = useQuery({
     ...core("listChangedFiles", id, commits?.head ?? ""),
-    enabled: ready,
+    enabled: ready && view !== "sections",
   }).data;
   const snapshotQuery = useQuery({ ...core("snapshot", id), enabled: ready });
   // Read once the worktree is open: the threads it mirrors are anchored there.
@@ -69,6 +72,7 @@ export function usePullRequest(
   }).data;
   const snapshot = snapshotQuery.data;
   return {
+    openedHead: at?.head,
     changed: changed?.status === "ok" ? changed.files : null,
     commits,
     remote: at?.remote ?? false,
